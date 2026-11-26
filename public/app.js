@@ -74,7 +74,7 @@ function renderHome() {
     const active=tasks.filter(task=>['queued','running'].includes(task.status)).length;
     const time=[project.updatedAt,project.createdAt,...tasks.map(task=>task.createdAt)].filter(Boolean).sort().at(-1);
     const timeLabel=time&&Number.isFinite(Date.parse(time))?new Date(time).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'尚未开始创作';
-    return {time:time||'',html:'<button type="button" class="home-project-card" data-open-project="'+esc(project.id)+'" aria-label="打开项目：'+esc(project.name||'未命名项目')+'"><div class="home-project-cover">'+(cover?preview(cover):'<span class="home-project-symbol" aria-hidden="true">✦</span>')+'<span class="home-project-badge">'+(active?active+' 个任务生成中':'创作项目')+'</span></div><div class="home-project-info"><h3>'+esc(project.name||'未命名项目')+'</h3><p>'+esc(project.description||'打开项目，上传素材或开始生成')+'</p><div class="home-project-counts"><span>'+images.length+' 张图片</span><span>'+results.filter(item=>item.kind==='video').length+' 个视频</span></div><div class="home-project-footer"><time>'+esc(timeLabel)+'</time><span>进入工作台 ↗</span></div></div></button>'};
+    return {time:time||'',html:'<div class="home-project-item"><button type="button" class="home-project-card" data-open-project="'+esc(project.id)+'" aria-label="打开项目：'+esc(project.name||'未命名项目')+'"><div class="home-project-cover">'+(cover?preview(cover):'<span class="home-project-symbol" aria-hidden="true">✦</span>')+'<span class="home-project-badge">'+(active?active+' 个任务生成中':'创作项目')+'</span></div><div class="home-project-info"><h3>'+esc(project.name||'未命名项目')+'</h3><p>'+esc(project.description||'打开项目，上传素材或开始生成')+'</p><div class="home-project-counts"><span>'+images.length+' 张图片</span><span>'+results.filter(item=>item.kind==='video').length+' 个视频</span></div><div class="home-project-footer"><time>'+esc(timeLabel)+'</time><span>进入工作台 ↗</span></div></div></button><button type="button" class="home-project-delete" data-delete-project="'+esc(project.id)+'" aria-label="删除项目：'+esc(project.name||'未命名项目')+'">删除项目</button></div>'};
   }).sort((a,b)=>b.time.localeCompare(a.time));
   setStableMarkup($('#homeProjectGrid'),cards.map(item=>item.html).join(''));
 }
@@ -537,7 +537,29 @@ async function setProject(id,fromHistory=false) {
     render();window.scrollTo?.({top:0,behavior:'instant'});
   }catch(error){$('#projectSelect').value=projectId||'';if(fromHistory)setRoute(projectId,true);showToast(error.message);}
 }
-$('#homeProjectGrid').addEventListener('click',event=>{const card=event.target.closest('[data-open-project]');if(card)void setProject(card.dataset.openProject);});
+$('#homeProjectGrid').addEventListener('click', async event => {
+  const button = event.target.closest('[data-delete-project]');
+  if (!button) {
+    const card = event.target.closest('[data-open-project]');
+    if (card) await setProject(card.dataset.openProject);
+    return;
+  }
+  const project = state.projects.find(item => item.id === button.dataset.deleteProject);
+  if (!project || !window.confirm('确定删除「' + (project.name || '未命名项目') + '」？项目内的素材、生成结果和任务记录将一并删除，此操作无法撤销。')) return;
+  button.disabled = true;
+  try {
+    await request('/api/projects/' + encodeURIComponent(project.id), {method:'DELETE'});
+    imageDrafts.delete(project.id);
+    videoDrafts.delete(project.id);
+    localCanvases.delete(project.id);
+    await refresh();
+    showToast('项目已删除');
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
 $('#backHomeButton').addEventListener('click',()=>setProject(null));
 $('#homeLink').addEventListener('click',event=>{event.preventDefault();void setProject(null);});
 window.addEventListener('hashchange',()=>{if(routeReady)void setProject(routeProject(),true);});

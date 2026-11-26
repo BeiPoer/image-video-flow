@@ -18,7 +18,8 @@ test('home lists projects without auto-entering, project routes restore on reloa
     const ctx=vm.createContext({generationConfig,projectVideos,setStableMarkup,renderVideoCards,imageRatios,document:{body:node('body'),querySelector:s=>node(s.slice(1)),querySelectorAll:()=>[]},window:{location,history,scrollTo(){},addEventListener(name,fn){events[name]=fn;}},console,structuredClone,setTimeout(){},clearTimeout(){},bindSettings(){},FormData:class{*[Symbol.iterator](){yield ['name','新建测试'];}},fetch:async(path,options)=>{
       const body=options?.body?JSON.parse(options.body):null;calls.push({path,body,method:options?.method});let result=data;
       if(path==='/api/projects'){result={id:'p3',...body};data.projects.unshift(result);}
-      if(path.startsWith('/api/projects/')){data.projects.find(p=>p.id===path.split('/').pop()).canvas=structuredClone(body.canvas);result={ok:true};}
+      if(options?.method==='DELETE'){data.projects=data.projects.filter(p=>p.id!==path.split('/').pop());result={ok:true};}
+      else if(path.startsWith('/api/projects/')){data.projects.find(p=>p.id===path.split('/').pop()).canvas=structuredClone(body.canvas);result={ok:true};}
       return{ok:true,json:async()=>structuredClone(result)};
     }});
     vm.runInContext(script,ctx);return{ctx,node,calls,location,events};
@@ -42,5 +43,11 @@ test('home lists projects without auto-entering, project routes restore on reloa
   const unknown=browser('#/project/missing');await vm.runInContext('refresh()',unknown.ctx);assert.equal(unknown.node('homePage').hidden,false);assert.equal(unknown.location.hash,'#/');
   const creating=browser();await vm.runInContext('refresh()',creating.ctx);creating.node('homeNewProjectButton').handlers.click();assert.equal(creating.node('projectDialog').open,true);
   await creating.node('projectForm').handlers.submit({preventDefault(){},currentTarget:creating.node('projectForm')});assert.equal(creating.location.hash,'#/project/p3');assert.equal(creating.node('workspacePage').hidden,false);
-  data.projects=[];const empty=browser();await vm.runInContext('refresh()',empty.ctx);assert.equal(empty.node('homeEmpty').hidden,false);assert.equal(empty.node('homeProjectGrid').innerHTML,'');
+  data.projects=[data.projects[0]];const empty=browser();await vm.runInContext('refresh()',empty.ctx);
+  assert.match(empty.node('homeProjectGrid').innerHTML,/data-delete-project="p3"/);
+  const button={dataset:{deleteProject:'p3'}},click=()=>empty.node('homeProjectGrid').handlers.click({target:{closest:()=>button}});
+  empty.ctx.window.confirm=message=>{assert.match(message,/新建测试/);return false;};
+  await click();assert.equal(empty.calls.some(call=>call.method==='DELETE'),false);
+  empty.ctx.window.confirm=()=>true;await click();
+  assert.equal(empty.node('homeEmpty').hidden,false);assert.equal(empty.node('homeProjectGrid').innerHTML,'');
 });

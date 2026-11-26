@@ -401,8 +401,24 @@ async function api(req, res, pathname, url) {
     project.canvas = { ...(canvas.workflow === 'confirmed-materials-v1' ? { workflow:'confirmed-materials-v1' } : {}), ...(canvas.generators !== undefined ? {generators:generators.map(node => ({id:node.id,prompt:node.prompt,size:node.size,referenceImageIds:[...new Set(node.referenceImageIds)]}))} : {}), ...(canvas.hiddenNodeIds !== undefined ? {hiddenNodeIds:[...new Set(hiddenNodeIds)]} : {}), positions:Object.fromEntries(entries.map(([id,p])=>[id,{x:p.x,y:p.y}])), viewport:{x:view.x,y:view.y,zoom:view.zoom}, assetIds:[...new Set(canvas.assetIds)] };
     project.updatedAt = now(); await saveState(state); return send(res,200,{ok:true});
   }
+  if (req.method === 'DELETE' && /^\/api\/projects\/[^/]+$/.test(pathname)) {
+    const projectId = pathname.split('/').pop();
+    if (!state.projects.some(project => project.id === projectId)) return error(res, '找不到项目', 404);
+    const shots = new Set(state.shots.filter(shot => shot.projectId === projectId).map(shot => shot.id));
+    const tasks = state.tasks.filter(task => shots.has(task.shotId));
+    if (tasks.some(task => ['queued','running'].includes(task.status))) return error(res, '项目还有生成任务，请在任务结束后删除', 409);
+    const taskIds = new Set(tasks.map(task => task.id));
+    const belongsToProject = result => shots.has(result.shotId) || taskIds.has(result.taskId);
+    state.projects = state.projects.filter(project => project.id !== projectId);
+    state.shots = state.shots.filter(shot => !shots.has(shot.id));
+    state.tasks = state.tasks.filter(task => !taskIds.has(task.id));
+    state.results = state.results.filter(result => !belongsToProject(result));
+    state.assets = state.assets.filter(asset => asset.projectId !== projectId);
+    await saveState(state);
+    return send(res, 200, {ok:true});
+  }
   if (req.method === 'POST' && pathname === '/api/projects') { const body = await jsonBody(req); if (!body.name?.trim()) return error(res, '请输入项目名称'); const project = { id: id('project'), name: body.name.trim(), description: body.description?.trim() || '', createdAt: now(), updatedAt: now() }; state.projects.unshift(project); await saveState(state); return send(res, 201, project); }
-  if (req.method === 'POST' && pathname === '/api/shots') { const body = await jsonBody(req); if (!body.projectId) return error(res, '缺少项目'); const shot = { id: id('shot'), projectId: body.projectId, name: body.name?.trim() || `镜头 ${state.shots.length + 1}`, order: state.shots.filter((s) => s.projectId === body.projectId).length + 1, imagePrompt: body.imagePrompt || '', videoPrompt: body.videoPrompt || '', assetIds: [], selectedImageId: null, selectedVideoId: null, createdAt: now() }; state.shots.push(shot); await saveState(state); return send(res, 201, shot); }
+  if (req.method === 'POST' && pathname === '/api/shots') { const body = await jsonBody(req); if (!body.projectId) return error(res, '缺少项目'); if (!state.projects.some(project => project.id === body.projectId)) return error(res, '找不到项目', 404); const shot = { id: id('shot'), projectId: body.projectId, name: body.name?.trim() || `镜头 ${state.shots.length + 1}`, order: state.shots.filter((s) => s.projectId === body.projectId).length + 1, imagePrompt: body.imagePrompt || '', videoPrompt: body.videoPrompt || '', assetIds: [], selectedImageId: null, selectedVideoId: null, createdAt: now() }; state.shots.push(shot); await saveState(state); return send(res, 201, shot); }
   if (req.method === 'PATCH' && pathname.startsWith('/api/shots/')) {
     const shot = state.shots.find(item => item.id === pathname.split('/').pop());
     if (!shot) return error(res, '找不到镜头', 404);
