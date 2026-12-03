@@ -1,1 +1,386 @@
-:root{font-family:Inter,"Segoe UI","Microsoft YaHei",sans-serif;color:#30313a;background:#f7f5f1}*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;background:radial-gradient(ellipse at 15% 20%,#f0e5db,transparent 45%),radial-gradient(ellipse at 90% 80%,#ece7f2,transparent 40%)}.login-shell{width:min(440px,calc(100vw - 32px));padding:32px 0}.login-card{background:#fffdfb;border:1px solid #e5ded5;border-radius:18px;padding:38px;box-shadow:0 16px 60px #49391f0b}.brand{display:flex;align-items:center;gap:10px;letter-spacing:.14em;font-size:18px;margin-bottom:35px}.brand>span{display:grid;place-items:center;width:35px;height:35px;border-radius:11px;background:#27282e;color:#d8ecab;font-family:Georgia,serif;font-style:italic;font-size:30px}.eyebrow{font-size:9px;letter-spacing:.12em;color:#b4a798;margin:0 0 12px}h1{font-size:25px;letter-spacing:-.04em;margin:0 0 12px}.intro{font-size:12px;line-height:1.8;color:#a09286;margin:0 0 28px}form{display:grid;gap:10px}label{font-size:12px;color:#7e7166;font-weight:600}input{font:inherit;font-size:14px;width:100%;padding:13px;border:1px solid #ded5cc;border-radius:8px;outline:none;background:#fff}input:focus{border-color:#d99a7f;box-shadow:0 0 0 3px #ed8d6614}button{display:flex;justify-content:space-between;align-items:center;background:#ed8d66;color:#fff;border:0;border-radius:8px;padding:13px 15px;font:inherit;font-size:13px;font-weight:650;cursor:pointer;margin-top:7px}button:hover{background:#dd7c56}button:disabled{cursor:wait;opacity:.6}button:focus-visible{outline:3px solid #b69ad0;outline-offset:3px}#loginError{font-size:12px;line-height:1.7;color:#b15d4b;margin:0;padding:9px;border-radius:6px;background:#fff0eb}.session-note{font-size:10px;line-height:1.9;color:#b1a395;margin:22px 0 0}.admin-note{text-align:center;font-size:10px;color:#ab9d8d;margin:20px 0 0}[hidden]{display:none!important}@media(max-width:480px){.login-card{padding:28px}}
+/* ==========================================================================
+   AI Media Flow · 私密工作区登录页（Lumina Studio · 动效与交互升级版）
+   ========================================================================== */
+
+:root {
+  --bg: #f3f5f9;
+  --paper: #ffffff;
+  --ink: #0f172a;
+  --ink-secondary: #334155;
+  --muted: #64748b;
+  --subtle: #94a3b8;
+  --line: #e2e8f0;
+  --accent: #4f46e5;
+  --accent-gradient: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+  --accent-gradient-hover: linear-gradient(135deg, #4338ca 0%, #6d28d9 100%);
+  --font-sans: "Plus Jakarta Sans", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Instrument Serif", Georgia, "Times New Roman", serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+
+  font-family: var(--font-sans);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  position: relative;
+  overflow-x: hidden;
+  background-color: var(--bg);
+  background-image: radial-gradient(rgba(148, 163, 184, 0.28) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* 环境弥散极光呼吸层 */
+.ambient-bg {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(80px);
+  opacity: 0.55;
+  will-change: transform;
+}
+
+.orb-1 {
+  width: 520px;
+  height: 520px;
+  top: -140px;
+  left: -100px;
+  background: radial-gradient(circle, rgba(99, 102, 241, 0.36), rgba(99, 102, 241, 0) 70%);
+  animation: orb-float-1 18s ease-in-out infinite alternate;
+}
+
+.orb-2 {
+  width: 480px;
+  height: 480px;
+  right: -110px;
+  bottom: -140px;
+  background: radial-gradient(circle, rgba(139, 92, 246, 0.34), rgba(139, 92, 246, 0) 70%);
+  animation: orb-float-2 22s ease-in-out infinite alternate;
+}
+
+@keyframes orb-float-1 {
+  0% { transform: translate(0, 0) scale(1); }
+  100% { transform: translate(55px, 42px) scale(1.12); }
+}
+
+@keyframes orb-float-2 {
+  0% { transform: translate(0, 0) scale(1); }
+  100% { transform: translate(-50px, -38px) scale(1.14); }
+}
+
+.login-shell {
+  position: relative;
+  z-index: 1;
+  width: min(444px, calc(100vw - 32px));
+  padding: 32px 0;
+  animation: card-rise 0.65s var(--ease-spring) both;
+}
+
+@keyframes card-rise {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.login-card {
+  position: relative;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  border-radius: 24px;
+  padding: 40px 38px 36px;
+  box-shadow:
+    0 24px 64px rgba(15, 23, 42, 0.1),
+    0 4px 16px rgba(15, 23, 42, 0.04),
+    0 0 0 1px rgba(226, 232, 240, 0.9);
+  transition: box-shadow 0.3s var(--ease-spring), transform 0.3s var(--ease-spring);
+}
+
+/* 指针微光跟随层 */
+.login-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 50%), rgba(99, 102, 241, 0.08), transparent 60%);
+  transition: opacity 0.35s ease;
+}
+
+.login-card:hover::before {
+  opacity: 1;
+}
+
+.login-card:focus-within {
+  box-shadow:
+    0 28px 72px rgba(79, 70, 229, 0.13),
+    0 6px 20px rgba(15, 23, 42, 0.05),
+    0 0 0 1px rgba(99, 102, 241, 0.25);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  letter-spacing: 0.16em;
+  font-size: 16px;
+  margin-bottom: 30px;
+}
+
+.brand > span {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #1e1b4b 0%, #4f46e5 62%, #7c3aed 100%);
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 29px;
+  line-height: 1;
+  box-shadow: 0 6px 18px rgba(79, 70, 229, 0.32);
+  transition: transform 0.28s var(--ease-spring), box-shadow 0.28s var(--ease-spring);
+}
+
+.brand:hover > span {
+  transform: rotate(-4deg) scale(1.06);
+  box-shadow: 0 10px 24px rgba(79, 70, 229, 0.4);
+}
+
+.brand b {
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+  margin: 0 0 10px;
+}
+
+h1 {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  margin: 0 0 10px;
+  color: var(--ink);
+}
+
+.intro {
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--muted);
+  margin: 0 0 26px;
+}
+
+form {
+  display: grid;
+  gap: 10px;
+}
+
+label {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  font-weight: 600;
+}
+
+.password-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+input {
+  font: inherit;
+  font-size: 14px;
+  width: 100%;
+  padding: 13px 44px 13px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  outline: none;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--ink);
+  transition: border-color 0.2s var(--ease-spring), box-shadow 0.2s var(--ease-spring), background-color 0.2s ease;
+}
+
+input:hover {
+  border-color: #cbd5e1;
+}
+
+input:focus {
+  background: #ffffff;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.14);
+}
+
+.password-toggle {
+  position: absolute;
+  right: 7px;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--subtle);
+  padding: 0;
+  margin: 0;
+  box-shadow: none;
+  cursor: pointer;
+  transition: color 0.18s ease, background-color 0.18s ease, transform 0.15s ease;
+}
+
+.password-toggle:hover {
+  background: #f1f5f9;
+  color: var(--ink);
+  transform: none;
+  box-shadow: none;
+}
+
+.password-toggle[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+#loginButton {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: var(--accent-gradient);
+  color: #ffffff;
+  border: 0;
+  border-radius: 12px;
+  padding: 13px 18px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-top: 8px;
+  box-shadow: 0 8px 22px rgba(79, 70, 229, 0.28);
+  transition: transform 0.2s var(--ease-spring), box-shadow 0.22s var(--ease-spring), background 0.22s ease;
+}
+
+/* 按钮扫光效果 */
+#loginButton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.26) 50%, transparent 75%);
+  transform: translateX(-120%);
+  transition: transform 0.65s var(--ease-spring);
+  pointer-events: none;
+}
+
+#loginButton:hover:not(:disabled)::after {
+  transform: translateX(120%);
+}
+
+#loginButton:hover:not(:disabled) {
+  background: var(--accent-gradient-hover);
+  box-shadow: 0 12px 28px rgba(79, 70, 229, 0.38);
+  transform: translateY(-1.5px);
+}
+
+#loginButton:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+#loginButton:disabled {
+  cursor: wait;
+  opacity: 0.7;
+  transform: none;
+}
+
+.btn-arrow {
+  display: inline-block;
+  font-size: 15px;
+  transition: transform 0.22s var(--ease-spring);
+}
+
+#loginButton:hover:not(:disabled) .btn-arrow {
+  transform: translate(2.5px, -2.5px);
+}
+
+button:focus-visible {
+  outline: 2.5px solid rgba(79, 70, 229, 0.5);
+  outline-offset: 3px;
+}
+
+#loginError {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #b91c1c;
+  margin: 2px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid rgba(220, 38, 38, 0.22);
+  animation: error-shake 0.36s var(--ease-spring);
+}
+
+@keyframes error-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-5px); }
+  45% { transform: translateX(5px); }
+  70% { transform: translateX(-3px); }
+}
+
+.session-note {
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--muted);
+  margin: 22px 0 0;
+}
+
+.admin-note {
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--subtle);
+  margin: 18px 0 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+@media (max-width: 480px) {
+  .login-card {
+    padding: 30px 24px;
+    border-radius: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orb, .login-shell, #loginError { animation: none; }
+  *, *::before, *::after { transition-duration: 0.01ms !important; }
+}

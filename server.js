@@ -583,10 +583,10 @@ async function serve(req, res) {
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`),pathname = decodeURIComponent(url.pathname);
     if(await access.handle(req,res,pathname))return;
-    const loginFile=({'/login':'login.html','/login.js':'login.js','/login.css':'login.css'})[pathname];
+    const loginFile=({'/login':'login.html','/login.js':'login.js','/login.css':'login.css','/ui-enhance.js':'ui-enhance.js'})[pathname];
     if(loginFile && ['GET','HEAD'].includes(req.method)){
       const file=join(publicDir,loginFile);
-      res.writeHead(200,{'content-type':mimeTypes[extname(file)],'cache-control':'no-store','x-frame-options':'DENY','content-security-policy':"default-src 'self'; frame-ancestors 'none'; form-action 'self'"});
+      res.writeHead(200,{'content-type':mimeTypes[extname(file)],'cache-control':'no-store','x-frame-options':'DENY','content-security-policy':"default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; form-action 'self'"});
       return res.end(req.method==='HEAD'?undefined:await readFile(file));
     }
     // Providers cannot log in; this narrow GET/HEAD route still requires its existing expiring HMAC signature.
