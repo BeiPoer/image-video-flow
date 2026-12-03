@@ -60,6 +60,13 @@ test('saved results refill prompts, ordered reference IDs and generation setting
   assert.equal(node('videoFrameMode').value,'reference');assert.equal(node('videoRatio').value,'16:9');assert.equal(node('videoResolution').value,'1080p');assert.equal(run('JSON.stringify(selectedImageIds)'),'["a1","a2"]');
   data.tasks[1].params={duration:6,ratio:'9:16'};data.tasks[1].inputImageId='a2';data.tasks[1].videoApiType='volcengine';await run('refresh()');run("reuseGeneration('video')");await run('projectSaveQueue');
   assert.equal(run('JSON.stringify(selectedImageIds)'),'["a2"]');assert.match(node('videoError').textContent,/接口与原任务不同/);
+  assert.equal(node('videoGenerateAudio').checked,false,'older Ark results were generated silently');
+  data.videoApiType='volcengine';
+  for (const generateAudio of [true,false]) {
+    data.tasks[1].params.generateAudio=generateAudio;
+    await run('refresh()');run("reuseGeneration('video')");await run('projectSaveQueue');
+    assert.equal(node('videoGenerateAudio').checked,generateAudio);
+  }
   data.assets[1].deletedAt=createdAt;data.results[0].deletedAt=createdAt;await run('refresh()');
   assert.match(node('generatedMaterials').innerHTML,/data-reuse-generation="image"/,'expired outputs still expose their generation record');
   run("reuseGeneration('image')");await run('projectSaveQueue');

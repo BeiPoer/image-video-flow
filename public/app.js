@@ -83,12 +83,13 @@ function renderHome() {
 const videoDraftFields=['videoPrompt','videoDuration','videoRatio','videoResolution','videoFrameMode','videoExternalImage'];
 function rememberWorkspaceDraft() {
   rememberImageDraft();
-  if(projectId)videoDrafts.set(projectId,{values:Object.fromEntries(videoDraftFields.map(id=>[id,$('#'+id).value])),references:[...selectedImageIds]});
+  if(projectId)videoDrafts.set(projectId,{generateAudio:$('#videoGenerateAudio').checked,values:Object.fromEntries(videoDraftFields.map(id=>[id,$('#'+id).value])),references:[...selectedImageIds]});
 }
 function loadWorkspaceDraft() {
   loadImageDraft();
   const draft=videoDrafts.get(projectId),defaults={videoPrompt:'',videoDuration:state.videoApiType==='openai'?'8':'6',videoRatio:'16:9',videoResolution:'720p',videoFrameMode:'reference',videoExternalImage:''};
   for(const id of videoDraftFields)$('#'+id).value=draft?.values[id]??defaults[id];
+  $('#videoGenerateAudio').checked=draft?.generateAudio??true;
   selectedImageIds=draft?.references||[];
   for(const input of document.querySelectorAll('[data-video-option]'))input.checked=input.value===$('#'+input.dataset.videoOption).value;
   updateVideoMode();syncVideoDuration('number',true);
@@ -157,6 +158,7 @@ function reuseGeneration(id) {
     selectedImageIds=restored;confirmedIds=[...new Set([...confirmedIds,...restored])];
     const values={videoDuration:params.duration??(state.videoApiType==='openai'?8:6),videoRatio:params.ratio||generationConfig.ratioForVideoSize(params.videoSize)||'16:9',videoResolution:params.resolution||generationConfig.resolutionForSize(params.videoSize)||'720p',videoFrameMode:frames?'frames':'reference',videoExternalImage:''};
     for(const [field,value] of Object.entries(values))$('#'+field).value=String(value);
+    $('#videoGenerateAudio').checked=params.generateAudio??(task?.videoApiType!=='volcengine');
     for(const option of document.querySelectorAll('[data-video-option]'))option.checked=option.value===$('#'+option.dataset.videoOption).value;
     updateVideoMode();syncVideoDuration('number',true);
     if(task?.videoApiType&&task.videoApiType!==state.videoApiType)warnings.push('当前视频接口与原任务不同，请确认素材模式和参数后再提交。');
@@ -531,6 +533,7 @@ function updateVideoMode() {
   }
   $('#videoRatioHint').textContent='选择输出画幅比例；自适应由模型根据输入素材确定。';
   $('#videoResolutionWrap').hidden = false;
+  $('#videoAudioWrap').hidden = type !== 'volcengine';
   $('#videoFrameModeWrap').hidden = !kyy && type !== 'openai';
   const limits = generationConfig.videoLimits(state.generation);
   const resolution=$('#videoResolution');
@@ -689,6 +692,7 @@ async function generateVideo() {
   const type = state.videoApiType || 'openai'; const external = $('#videoExternalImage').value.trim();
   if (records.length > 9) return showToast('最多选择 9 张参考图片');
   const params = { duration:Number($('#videoDuration').value), resolution:$('#videoResolution').value, ratio:$('#videoRatio').value };
+  if (type === 'volcengine') params.generateAudio = $('#videoGenerateAudio').checked;
   let body = { kind:'video', prompt, params, inputImageUrl:external || null };
   if (!external && records.some(numberedLabel)) body.fixedMentions = true;
   if (['kyyReactApi','openai'].includes(type)) {

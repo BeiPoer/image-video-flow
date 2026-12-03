@@ -98,7 +98,9 @@ export function videoRequest(prompt, image, params = {}, config) {
   if (images.length + (image ? 1 : 0) > 9) invalid('参考图片数量超过 9 张上限');
   for (const url of images) content.push({ type: 'image_url', image_url: { url: checkImage(url) }, role: 'reference_image' });
   if (image) content.push({ type: 'image_url', image_url: { url: image }, role: 'reference_image' });
-  return { type, path: '/contents/generations/tasks', body: { model: body.model, content, ratio, resolution, duration, generate_audio: false } };
+  const generateAudio = params.generateAudio ?? true;
+  if (typeof generateAudio !== 'boolean') invalid('生成声音需要勾选或取消勾选');
+  return { type, path: '/contents/generations/tasks', body: { model: body.model, content, ratio, resolution, duration, generate_audio: generateAudio } };
 }
 
 // Concrete adapters share only HTTP/polling. No provider plugin framework is needed for three protocols.

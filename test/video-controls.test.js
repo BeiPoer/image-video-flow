@@ -12,6 +12,7 @@ import {videoRequest} from '../video-api.js';
 test('video choices are inline radios; duration slider and number stay synchronized and respect protocol limits',async()=>{
   const html=await readFile(new URL('../public/index.html',import.meta.url),'utf8');
   const options=html.slice(html.indexOf('id="videoOptions"'),html.indexOf('<details class="advanced-video">'));
+  assert.match(options, /id="videoGenerateAudio" type="checkbox" checked/);
   assert.doesNotMatch(options,/<select/);assert.match(options,/type="range"/);
   for(const field of ['videoRatio','videoResolution','videoFrameMode'])assert.ok(options.includes(`data-video-option="${field}"`));
   assert.doesNotMatch(options,/videoSize|视频尺寸/);
@@ -82,8 +83,17 @@ test('video choices are inline radios; duration slider and number stay synchroni
   context.fetch=async(path,options)=>{context.submitted=JSON.parse(options.body);return {ok:true,json:async()=>({id:'t1'})};};
   await vm.runInContext("selectedImageIds=['a0'];confirmedIds=['a0'];createShot=async()=>({id:'s1'});refresh=async()=>{};generateVideo()",context);
   assert.deepEqual(JSON.parse(JSON.stringify(context.submitted.params)),{duration:10,resolution:'4k',ratio:'adaptive'});
+  assert.equal(node('videoAudioWrap').hidden,true);
   const request=videoRequest('test',null,context.submitted.params,{VIDEO_API_TYPE:'openai'});
   assert.deepEqual(request.body.metadata,{ratio:'adaptive',resolution:'4k'});assert.equal(request.body.size,undefined);
+  vm.runInContext("state.videoApiType='volcengine';updateVideoMode()",context);
+  assert.equal(node('videoAudioWrap').hidden,false);
+  for (const checked of [true,false]) {
+    node('videoGenerateAudio').checked=checked;
+    await vm.runInContext('generateVideo()',context);
+    assert.equal(context.submitted.params.generateAudio,checked);
+    assert.equal(videoRequest('test',null,context.submitted.params,{VIDEO_API_TYPE:'volcengine'}).body.generate_audio,checked);
+  }
 });
 
 test('ratio requests map to pixel sizes only for the size adapter and preserve all ratios for other adapters',()=>{

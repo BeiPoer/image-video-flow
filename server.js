@@ -239,6 +239,8 @@ async function runTask(task, state, config = modelSettings.current()) {
       const inputImageUrl = task.remoteTaskId ? undefined : task.inputImageId
         ? await reference(task.inputImageId)
         : task.inputImageUrl;
+      // Tasks queued before the sound option was introduced were submitted as silent.
+      if (task.videoApiType === 'volcengine' && videoParams.generateAudio === undefined) videoParams = { ...videoParams, generateAudio: false };
       const video = await generateVideo(prompt, inputImageUrl, videoParams, config, async update => {
         Object.assign(task, update); await saveState(state);
       }, { remoteTaskId: task.remoteTaskId });
@@ -379,6 +381,10 @@ function buildTask(body, state, req, config, shot) {
   if (body.kind === 'image' && params.n !== undefined && (!Number.isInteger(params.n) || params.n < 1 || params.n > Number(config.OPENAI_IMAGE_MAX_COUNT))) throw taskError(`生成数量必须是 1～${config.OPENAI_IMAGE_MAX_COUNT} 的整数`, 400);
   if (body.kind === 'video') {
     const limits = generationConfig.videoLimits(config);
+    if (config.VIDEO_API_TYPE === 'volcengine') {
+      params.generateAudio ??= true;
+      if (typeof params.generateAudio !== 'boolean') throw taskError('生成声音需要勾选或取消勾选', 400);
+    }
     params.duration ??= Math.max(limits.min, Math.min(limits.max, config.VIDEO_API_TYPE === 'openai' ? 8 : 6));
     params.resolution ??= generationConfig.resolutionForSize(params.videoSize) || (limits.resolutions.includes('720p') ? '720p' : limits.resolutions[0]);
     if (!Number.isInteger(params.duration) || params.duration < limits.min || params.duration > limits.max) throw taskError('视频时长超出模型设置范围', 400);

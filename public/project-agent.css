@@ -376,6 +376,11 @@
   background: var(--paper);
 }
 
+.agent-editor input[type="checkbox"] {
+  width: auto;
+  accent-color: var(--purple);
+}
+
 .agent-editor-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

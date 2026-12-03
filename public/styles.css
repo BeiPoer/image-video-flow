@@ -1989,6 +1989,18 @@ select:focus-visible {
   border: 1px solid var(--line-subtle);
 }
 
+.video-audio-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.video-audio-choice input {
+  accent-color: var(--purple);
+}
+
 .video-option-group {
   margin: 0;
   padding: 0;

@@ -92,6 +92,7 @@ test('Ark retains the content API and succeeded response mapping', async () => {
     { path: '/contents/generations/tasks', method: 'POST', value: { id: 'ark-id', status: 'queued' }, check: body => {
       assert.deepEqual(body.content[1], { type: 'image_url', image_url: { url: 'https://example.com/image.png' }, role: 'reference_image' });
       assert.equal(body.duration, 6);
+      assert.equal(body.generate_audio, true);
     } },
     { path: '/contents/generations/tasks/ark-id', value: { status: 'succeeded', content: { video_url: 'https://example.com/ark.mp4' } } },
   ]);

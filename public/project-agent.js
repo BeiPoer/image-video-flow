@@ -87,7 +87,8 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
   function planCard(plan) {
     const details = plan.kind === 'image'
       ? (imageRatios.find(item => item.size === plan.params.size)?.label || plan.params.size) + ' · ' + (plan.params.n * plan.prompts.length) + ' 张'
-      : [plan.params.duration + ' 秒', plan.params.ratio, plan.params.resolution, plan.mode === 'frames' ? '首尾帧' : '参考图'].join(' · ');
+      : [plan.params.duration + ' 秒', plan.params.ratio, plan.params.resolution, plan.mode === 'frames' ? '首尾帧' : '参考图',
+          typeof plan.params.generateAudio === 'boolean' ? (plan.params.generateAudio ? '有声' : '静音') : ''].filter(Boolean).join(' · ');
     const jobs = plan.taskIds?.map(jobFor) || [];
     const cost = plan.estimatedCost === null ? '费用未设置' : '预估 ¥' + formatPrice(plan.estimatedCost);
     const disabled = pending.has(projectId) ? ' disabled' : '';
@@ -263,7 +264,8 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
       : number('duration', '时长（秒）', plan.params.duration, limits.min, limits.max) +
         select('ratio', '画幅比例', plan.params.ratio, videoRatios().map(value => [value, value])) +
         select('resolution', '分辨率', plan.params.resolution, limits.resolutions.map(value => [value, value])) +
-        select('mode', '素材模式', plan.mode, state.videoApiType === 'volcengine' ? [['reference', '参考图']] : [['reference', '参考图'], ['frames', '首尾帧']]);
+        select('mode', '素材模式', plan.mode, state.videoApiType === 'volcengine' ? [['reference', '参考图']] : [['reference', '参考图'], ['frames', '首尾帧']]) +
+        (state.videoApiType === 'volcengine' ? '<label><input type="checkbox" name="generateAudio"' + (plan.params.generateAudio === false ? '' : ' checked') + '> 生成声音</label>' : '');
     setStableMarkup(editor, '<form><strong>编辑方案</strong>' +
       plan.prompts.map((prompt, index) => '<label>提示词 ' + (index + 1) + '<textarea name="prompt" rows="3" maxlength="32000" required>' + escape(prompt) + '</textarea></label>').join('') +
       '<label>参考图编号<input name="references" value="' + escape(references) + '" placeholder="例如 图1 图3"></label>' +
@@ -404,6 +406,7 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
     for (const field of ['size', 'count', 'duration', 'ratio', 'resolution', 'mode']) {
       if (values.has(field)) changes[field] = ['count', 'duration'].includes(field) ? Number(values.get(field)) : values.get(field);
     }
+    if (event.target.elements.generateAudio) changes.generateAudio = values.has('generateAudio');
     if (await submit('/plan/' + plan.id, { action: 'edit', changes }) && activeEditor === plan.id) closeEditor();
   });
 
