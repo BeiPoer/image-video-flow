@@ -19,6 +19,8 @@ import { expireResources, mediaExpired, requireMedia, retentionMs } from './medi
 import { createStateStore } from './state-store.js';
 import { createMediaPreviews } from './media-previews.js';
 import { imageOriginal } from './image-originals.js';
+import { migrateMediaNumbers, numberMedia, providerPrompt, taskImageIds } from './project-media.js';
+import { createProjectAgent, generationFingerprint } from './project-agent.js';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const publicDir = join(root, 'public');
@@ -65,7 +67,7 @@ function sampleResult(kind, prompt) {
 function configured(provider, config = modelSettings.current()) {
   return provider === 'openai' ? Boolean(config.OPENAI_API_KEY) : Boolean(config.SEEDANCE_API_KEY);
 }
-async function openaiImage(prompt, size, config, references = [], n = 1) {
+async function openaiImage(prompt, size, config, references = [], n = 1, protectRetry = false) {
   const fields = { model: config.OPENAI_IMAGE_MODEL || 'gpt-image-2', prompt, size, n, quality: 'auto' };
   const headers = { authorization: `Bearer ${config.OPENAI_API_KEY}` };
   let body;
@@ -74,15 +76,19 @@ async function openaiImage(prompt, size, config, references = [], n = 1) {
     for (const [name, value] of Object.entries(fields)) body.append(name, value);
     for (const [index, image] of references.entries()) body.append('image[]', new Blob([image.bytes], { type: image.mime }), `reference-${index + 1}.${image.mime.split('/')[1]}`);
   } else { headers['content-type'] = 'application/json'; body = JSON.stringify(fields); }
-  const response = await fetch(`${config.OPENAI_BASE_URL.replace(/\/+$/, '')}/images/${references.length ? 'edits' : 'generations'}`, { method: 'POST', headers, body, signal: AbortSignal.timeout(600000), redirect: 'error' });
+  const response = await fetch(`${config.OPENAI_BASE_URL.replace(/\/+$/, '')}/images/${references.length ? 'edits' : 'generations'}`, { method: 'POST', headers, body, signal: AbortSignal.timeout(600000), redirect: 'error' }).catch(err => {
+    if (protectRetry) err.uncertain = true;
+    throw err;
+  });
+  const responseError = message => Object.assign(new Error(message), { uncertain: protectRetry && (response.ok || response.status >= 500) });
   let payload;
-  try { payload = await response.json(); } catch { throw new Error(`图片接口未返回 JSON（HTTP ${response.status}），请检查服务商是否支持${references.length ? '参考图生图 /images/edits' : '图片生成'}`); }
-  if (!response.ok) throw new Error((references.length ? '参考图生图失败：' : '') + (payload?.error?.message || `OpenAI 请求失败 (${response.status})`));
-  if (!Array.isArray(payload?.data) || !payload.data.length) throw new Error('OpenAI 没有返回图片结果');
+  try { payload = await response.json(); } catch { throw responseError(`图片接口未返回 JSON（HTTP ${response.status}），请检查服务商是否支持${references.length ? '参考图生图 /images/edits' : '图片生成'}`); }
+  if (!response.ok) throw responseError((references.length ? '参考图生图失败：' : '') + (payload?.error?.message || `OpenAI 请求失败 (${response.status})`));
+  if (!Array.isArray(payload?.data) || !payload.data.length) throw responseError('OpenAI 没有返回图片结果');
   return payload.data.map(item => {
     if (item?.b64_json) return `data:image/png;base64,${item.b64_json}`;
     if (item?.url) return item.url;
-    throw new Error('OpenAI 返回中没有可用图片');
+    throw responseError('OpenAI 返回中没有可用图片');
   });
 }
 async function storeVideo(response, taskId) {
@@ -196,6 +202,10 @@ async function cloudReferenceUrl(record, sourceId) {
 async function runTask(task, state, config = modelSettings.current()) {
   try {
     task.status = 'running'; task.startedAt ||= now(); delete task.error; delete task.completedAt; await saveState(state);
+    if (task.agentGeneration && !task.remoteTaskId) {
+      for (const sourceId of taskImageIds(task)) requireMedia(findMedia(state, sourceId));
+    }
+    const prompt = task.remoteTaskId ? task.prompt : providerPrompt(task, sourceId => findMedia(state, sourceId));
     let dataUrl = sampleResult(task.kind, task.prompt);
     let imageUrls = Array(task.kind === 'image' ? (task.params?.n ?? 1) : 1).fill(dataUrl);
     let provider = 'local-demo';
@@ -207,7 +217,7 @@ async function runTask(task, state, config = modelSettings.current()) {
         if (totalBytes > 50 * 1024 * 1024) throw new Error('本次参考图片总大小不能超过 50 MB');
         references.push(image);
       }
-      imageUrls = await openaiImage(task.prompt, task.params?.size || '1024x1536', config, references, task.params?.n ?? 1); provider = 'openai';
+      imageUrls = await openaiImage(prompt, task.params?.size || '1024x1536', config, references, task.params?.n ?? 1, Boolean(task.agentGeneration)); provider = 'openai';
     }
     if (task.kind === 'video' && configured('seedance', config)) {
       let videoParams = task.params;
@@ -229,7 +239,7 @@ async function runTask(task, state, config = modelSettings.current()) {
       const inputImageUrl = task.remoteTaskId ? undefined : task.inputImageId
         ? await reference(task.inputImageId)
         : task.inputImageUrl;
-      const video = await generateVideo(task.prompt, inputImageUrl, videoParams, config, async update => {
+      const video = await generateVideo(prompt, inputImageUrl, videoParams, config, async update => {
         Object.assign(task, update); await saveState(state);
       }, { remoteTaskId: task.remoteTaskId });
       if (video.response) { task.upstreamStatus = 'saving'; await saveState(state); }
@@ -238,16 +248,18 @@ async function runTask(task, state, config = modelSettings.current()) {
     }
     await new Promise((resolve) => setTimeout(resolve, provider === 'local-demo' ? 650 : 0));
     const results = (task.kind === 'image' ? imageUrls : [dataUrl]).map((url, index, urls) => ({ id: id('result'), shotId: task.shotId, taskId: task.id, kind: task.kind, status: 'completed', name: `${task.kind === 'image' ? '图片' : '视频'}结果 ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}${urls.length > 1 ? ` · ${index + 1}` : ''}`, dataUrl: url, provider, prompt: task.prompt, createdAt: now() }));
+    const shot = state.shots.find(item => item.id === task.shotId);
+    const project = state.projects.find(item => item.id === shot?.projectId);
+    for (const result of results) numberMedia(project, result);
     state.results.push(...results); await saveState(state);
     if (task.kind === 'image' && provider !== 'local-demo') for (const result of results) await syncCloudMedia(result, state);
-    const shot = state.shots.find(item => item.id === task.shotId);
     if (task.kind === 'image' && shot && shot.selectedImageId === task.previousImageId) shot.selectedImageId = results[0].id;
     task.status = 'completed'; task.provider = provider; task.resultIds = results.map(result => result.id); task.completedAt = now(); await saveState(state);
     for (const result of results) void mediaPreviews.warm(result);
   } catch (err) { task.status = err.uncertain || ['completed','succeeded','saving'].includes(task.upstreamStatus) ? 'unknown' : 'failed'; task.error = [config.OPENAI_API_KEY, config.SEEDANCE_API_KEY].filter(Boolean).reduce((message, key) => message.split(key).join('[REDACTED]'), err.message); if (cosStorage.enabled) task.error = cosStorage.redactError(task.error); task.completedAt = now(); await saveState(state); }
 }
 function startTask(task, state, config) {
-  void runTask(task, state, config).catch(err => {
+  return runTask(task, state, config).catch(err => {
     task.status = 'unknown'; task.error = '任务状态保存失败，请检查服务器数据目录；请先核实上游状态，避免重复提交计费'; task.completedAt = now();
     console.error('任务状态持久化失败：', task.id, err.code || err.name);
   });
@@ -261,6 +273,8 @@ async function recoverTasks() {
       task.status = 'completed'; task.resultIds = results.map(result => result.id); task.provider = results[0].provider; task.completedAt ||= results[0].createdAt; delete task.error;
       const shot = state.shots.find(shot => shot.id === task.shotId);
       if (task.kind === 'image' && shot && shot.selectedImageId === task.previousImageId && !mediaExpired(results[0])) shot.selectedImageId = results[0].id;
+    } else if (task.status === 'queued' && task.agentGeneration === generationFingerprint(task.kind, config)) {
+      pending.push(task);
     } else if (task.kind === 'video' && task.remoteTaskId && !mediaExpired(task) && configured('seedance', config) && task.videoApiType === config.VIDEO_API_TYPE && (!task.videoBaseUrl || task.videoBaseUrl === config.SEEDANCE_BASE_URL)) {
       pending.push(task);
     } else {
@@ -269,7 +283,11 @@ async function recoverTasks() {
     }
   }
   await saveState(state);
-  for (const task of pending) startTask(task, state, { ...config, SEEDANCE_MODEL: task.model || config.SEEDANCE_MODEL });
+  for (const task of pending) {
+    const savedConfig = { ...config, SEEDANCE_MODEL: task.model || config.SEEDANCE_MODEL, PUBLIC_ASSET_BASE_URL: task.agentAssetBaseUrl || config.PUBLIC_ASSET_BASE_URL };
+    if (task.agentGeneration && task.status === 'queued') queueAgentTask(task, state, savedConfig);
+    else startTask(task, state, savedConfig);
+  }
 }
 function publicMedia(record) {
   const preview = !mediaExpired(record) && record.dataUrl && ['image','video'].includes(record.kind) ? {thumbnailUrl:'/api/thumbnails/'+encodeURIComponent(record.id)} : {};
@@ -278,7 +296,7 @@ function publicMedia(record) {
   return {...record,...preview,mime,dataUrl:'/api/media/'+encodeURIComponent(record.id)};
 }
 function publicTask(task) {
-  const {inputImageUrl,...summary}=task;
+  const {inputImageUrl, agentGeneration, agentAssetBaseUrl, ...summary}=task;
   if (task.params) {
     const {referenceImages,referenceVideos,referenceAudios,firstImage,lastImage,...params}=task.params;
     summary.params=params;
@@ -309,6 +327,106 @@ function serveInlineMedia(req,res,record) {
   res.writeHead(req.headers.range ? 206 : 200, { 'content-type': mime, 'accept-ranges': 'bytes', 'content-length': end - start + 1, 'cache-control': cacheControl, 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox", ...(req.headers.range ? { 'content-range': 'bytes ' + start + '-' + end + '/' + bytes.length } : {}) });
   return res.end(req.method === 'HEAD' ? undefined : bytes.subarray(start, end + 1));
 }
+function taskError(message, status = 400) { return Object.assign(new Error(message), { status }); }
+
+const agentQueue = [];
+let runningAgentTasks = 0;
+function queueAgentTask(task, state, config) {
+  agentQueue.push({ task, state, config });
+  drainAgentQueue();
+}
+function drainAgentQueue() {
+  while (runningAgentTasks < 2 && agentQueue.length) {
+    const { task, state, config } = agentQueue.shift();
+    runningAgentTasks++;
+    void startTask(task, state, config).finally(() => {
+      runningAgentTasks--;
+      drainAgentQueue();
+    });
+  }
+}
+const projectAgent = createProjectAgent({
+  jsonBody, send, saveState, currentSettings: modelSettings.current, buildTask,
+  startTask: queueAgentTask, imageOriginal,
+});
+
+function buildTask(body, state, req, config, shot) {
+  if (!body || typeof body !== 'object') throw taskError('无效的生成请求');
+  if(!body.shotId||!['image','video'].includes(body.kind)||typeof body.prompt!=='string'||!body.prompt.trim())throw taskError('镜头、任务类型和提示词不能为空');
+  if(!shot)throw taskError('找不到镜头',404);
+  if (body.imageNodeId !== undefined) {
+    const project = state.projects.find(item => item.id === state.shots.find(shot => shot.id === body.shotId).projectId);
+    if (body.kind !== 'image' || !project?.canvas?.generators?.some(node => node.id === body.imageNodeId)) throw taskError('生图节点不存在',400);
+    if (state.tasks.some(task => task.imageNodeId === body.imageNodeId && ['queued','running'].includes(task.status))) throw taskError('该节点正在生成，请等待完成',409);
+  }
+  if (body.inputImageId) {
+    const record = state.results.find(item => item.id === body.inputImageId) || state.assets.find(item => item.id === body.inputImageId);
+    if (body.kind !== 'video' || !record || kyyRecordKind(record) !== 'image') throw taskError('找不到参考图片', 400);
+    requireMedia(record);
+  }
+  const params = body.params ?? {};
+  if(typeof params !== 'object' || Array.isArray(params)) throw taskError('无效的生成参数');
+  const referenceImageIds = body.referenceImageIds ?? [];
+  if (!Array.isArray(referenceImageIds) || referenceImageIds.length > 8 || referenceImageIds.some(id => typeof id !== 'string')) throw taskError('参考图片最多选择 8 张', 400);
+  if (body.kind !== 'image' && referenceImageIds.length) throw taskError('此参考图列表仅用于图片生成', 400);
+  for (const sourceId of referenceImageIds) {
+    const image = findMedia(state, sourceId);
+    if (!image || kyyRecordKind(image) !== 'image') throw taskError('参考图片不存在或类型不匹配', 400);
+    requireMedia(image);
+    if (configured('openai', config) && !['image/png', 'image/jpeg', 'image/webp'].includes(kyyRecordMime(image))) throw taskError('参考图生图支持 PNG、JPEG、WebP，请替换其他格式或演示图片', 400);
+  }
+  if (body.kind === 'image' && (body.prompt.length > 32000 || !imageSizes.includes(params.size || '1024x1536'))) throw taskError('图片提示词过长或尺寸不受支持', 400);
+  if (body.kind === 'image' && params.n !== undefined && (!Number.isInteger(params.n) || params.n < 1 || params.n > Number(config.OPENAI_IMAGE_MAX_COUNT))) throw taskError(`生成数量必须是 1～${config.OPENAI_IMAGE_MAX_COUNT} 的整数`, 400);
+  if (body.kind === 'video') {
+    const limits = generationConfig.videoLimits(config);
+    params.duration ??= Math.max(limits.min, Math.min(limits.max, config.VIDEO_API_TYPE === 'openai' ? 8 : 6));
+    params.resolution ??= generationConfig.resolutionForSize(params.videoSize) || (limits.resolutions.includes('720p') ? '720p' : limits.resolutions[0]);
+    if (!Number.isInteger(params.duration) || params.duration < limits.min || params.duration > limits.max) throw taskError('视频时长超出模型设置范围', 400);
+    if (!limits.resolutions.includes(params.resolution)) throw taskError('该分辨率未在模型设置中启用', 400);
+  }
+  const videoMedia=body.videoMedia ?? body.kyyMedia;
+  if(body.videoMedia!==undefined&&body.kyyMedia!==undefined)throw taskError('不能同时提交两组视频素材',400);
+  if(videoMedia!==undefined&&body.kind!=='video')throw taskError('视频素材仅用于视频生成',400);
+  if(body.inputImageId&&videoMedia!==undefined)throw taskError('不能同时提交单图和多图素材',400);
+  if(body.kind==='video'&&videoMedia!==undefined){
+    const media=videoMedia, groups=[['referenceImageIds','image',9],['referenceVideoIds','video',3],['referenceAudioIds','audio',3]];
+    if(!media||typeof media!=='object'||Array.isArray(media))throw taskError('参考素材格式无效',400);
+    if(config.VIDEO_API_TYPE==='volcengine'&&(media.firstImageId||media.lastImageId||media.referenceAudioIds?.length||media.referenceVideoIds?.length))throw taskError('当前火山引擎模式仅支持参考图片',400);
+    for (const sourceId of [...groups.flatMap(([field])=>Array.isArray(media[field])?media[field]:[]),media.firstImageId,media.lastImageId].filter(Boolean)) requireMedia(findMedia(state,sourceId));
+    const hasSelected=groups.some(([field])=>(media[field]||[]).length)||media.firstImageId||media.lastImageId;
+    if(config.VIDEO_API_TYPE==='kyyReactApi'&&hasSelected&&!cosStorage.enabled&&!config.PUBLIC_ASSET_BASE_URL){const ids=[...(media.referenceImageIds||[]),...(media.referenceVideoIds||[]),...(media.referenceAudioIds||[]),media.firstImageId,media.lastImageId].filter(Boolean);const needsRelay=ids.some(sourceId=>{const record=state.assets.find(item=>item.id===sourceId)||state.results.find(item=>item.id===sourceId);return record?.dataUrl?.startsWith('data:') || record?.dataUrl?.startsWith('/api/video-results/');});if(needsRelay)throw taskError('请在模型设置填写公网 HTTPS 素材访问地址；本机素材需通过此地址供 kyyReactApi 读取。',400);}
+    for(const[field,kind,max]of groups){const ids=media[field]||[];if(!Array.isArray(ids)||ids.length>max)throw taskError(field+' 最多选择 '+max+' 个素材',400);for(const sourceId of ids){const record=state.assets.find(item=>item.id===sourceId)||state.results.find(item=>item.id===sourceId);if(!record||kyyRecordKind(record)!==kind||!kyyMimeTypes.has(kyyRecordMime(record)))throw taskError('参考素材不存在、类型不匹配或格式不受支持',400);}}
+    for(const[field,kind]of[['firstImageId','image'],['lastImageId','image']])if(media[field]){const record=state.assets.find(item=>item.id===media[field])||state.results.find(item=>item.id===media[field]);if(!record||kyyRecordKind(record)!==kind||!kyyMimeTypes.has(kyyRecordMime(record)))throw taskError('首帧或尾帧素材不存在、类型不匹配或格式不受支持',400);}
+    if((media.firstImageId||media.lastImageId)&&groups.some(([field])=>(media[field]||[]).length))throw taskError('首帧/尾帧不能与多模态参考素材混用',400);
+    if((media.referenceAudioIds||[]).length&&!(media.referenceImageIds||[]).length&&!(media.referenceVideoIds||[]).length)throw taskError('参考音频必须同时包含图片或视频参考素材',400);
+  }
+  if(body.kind==='video'&&configured('seedance',config)){
+    try{
+      const media=videoMedia||{};
+      const ids=[body.inputImageId,...(media.referenceImageIds||[]),...(media.referenceVideoIds||[]),...(media.referenceAudioIds||[]),media.firstImageId,media.lastImageId].filter(Boolean);
+      if(config.VIDEO_API_TYPE==='openai'){
+        const records=ids.map(sourceId=>requireMedia(findMedia(state,sourceId)));
+        if(records.some(record=>kyyRecordKind(record)==='image'&&!['image/png','image/jpeg','image/webp'].includes(kyyRecordMime(record))))throw taskError('视频参考图仅支持 PNG、JPEG 或 WebP，请替换不支持的素材',400);
+        if(!cosStorage.enabled&&records.some(isLocalMedia)){
+          const protocol=req.headers['x-forwarded-proto']?.split(',')[0].trim() || (req.socket.encrypted?'https':'http');
+          const candidate=config.PUBLIC_ASSET_BASE_URL || req.headers.origin || protocol+'://'+req.headers.host;
+          try { config.PUBLIC_ASSET_BASE_URL=validateSettings({PUBLIC_ASSET_BASE_URL:candidate},config).PUBLIC_ASSET_BASE_URL; }
+          catch { throw taskError('视频参考图需要公网 HTTPS 地址，请通过公网 HTTPS 访问工作台，或在模型设置填写素材访问地址',400); }
+        }
+      }
+      const checked=videoMedia!==undefined?{...params,referenceImages:(media.referenceImageIds||[]).map(()=> 'https://asset-validation.invalid/image'),referenceVideos:(media.referenceVideoIds||[]).map(()=> 'https://asset-validation.invalid/video'),referenceAudios:(media.referenceAudioIds||[]).map(()=> 'https://asset-validation.invalid/audio'),firstImage:media.firstImageId?'https://asset-validation.invalid/first':params.firstImage,lastImage:media.lastImageId?'https://asset-validation.invalid/last':params.lastImage}:params;
+      videoRequest(body.prompt,body.inputImageUrl,checked,config);
+    }catch(err){throw taskError(err.message,err.status||400);}
+  }
+  const taskParams={...params};if(body.kind==='video'&&videoMedia!==undefined)taskParams.videoMedia=videoMedia;
+  const task={id:id('task'),estimatedCost:generationConfig.estimate(body.kind,params,config),...(body.imageNodeId ? {imageNodeId:body.imageNodeId} : {}),shotId:body.shotId,kind:body.kind,prompt:body.prompt.trim(),inputImageUrl:body.inputImageUrl||null,inputImageId:body.inputImageId||null,referenceImageIds:[...new Set(referenceImageIds)],previousImageId:shot.selectedImageId,params:taskParams,status:'queued',createdAt:now(),model:body.kind==='image'?config.OPENAI_IMAGE_MODEL:config.SEEDANCE_MODEL,...(body.kind==='video'?{videoApiType:config.VIDEO_API_TYPE,videoBaseUrl:config.SEEDANCE_BASE_URL}:{})};
+  if (body.fixedMentions === true) {
+    task.fixedMentions = true;
+    providerPrompt(task, sourceId => findMedia(state, sourceId));
+  }
+  return task;
+}
+
 async function api(req, res, pathname, url) {
   await cleanExpiredMedia();
   const thumbnailRoute=/^\/api\/thumbnails\/((?:asset|result)-[A-Za-z0-9_-]+)$/.exec(pathname);
@@ -349,6 +467,7 @@ async function api(req, res, pathname, url) {
     return error(res, '不支持的配置操作', 405);
   }
   const state = await readState();
+  if (await projectAgent(req, res, pathname, url, state)) return;
   const confirmationRoute=/^\/api\/results\/([^/]+)\/video-confirmation$/.exec(pathname);
   if (confirmationRoute && req.method==='PATCH') {
     const result=state.results.find(item=>item.id===confirmationRoute[1]);
@@ -374,7 +493,7 @@ async function api(req, res, pathname, url) {
     }catch(err){if(res.headersSent)res.destroy();else error(res,err.message || '视频下载失败',err.status || 502);}
     return;
   }
-  if (req.method === 'GET' && pathname === '/api/bootstrap') return send(res, 200, { ...state, assets:state.assets.map(publicMedia), results:state.results.map(publicMedia), tasks:state.tasks.map(publicTask), providers: { openai: configured('openai') ? 'configured' : 'demo', seedance: configured('seedance') ? 'configured' : 'demo' }, models: { openai: modelSettings.current().OPENAI_IMAGE_MODEL, seedance: modelSettings.current().SEEDANCE_MODEL }, generation: generationConfig.settings(modelSettings.current()), imageMaxCount: Number(modelSettings.current().OPENAI_IMAGE_MAX_COUNT), videoApiType: modelSettings.current().VIDEO_API_TYPE, publicAssetBaseUrl: modelSettings.current().PUBLIC_ASSET_BASE_URL, cloudMediaEnabled: cosStorage.enabled });
+  if (req.method === 'GET' && pathname === '/api/bootstrap') return send(res, 200, { projects: state.projects, shots: state.shots, assets:state.assets.map(publicMedia), results:state.results.map(publicMedia), tasks:state.tasks.map(publicTask), providers: { openai: configured('openai') ? 'configured' : 'demo', seedance: configured('seedance') ? 'configured' : 'demo' }, models: { openai: modelSettings.current().OPENAI_IMAGE_MODEL, seedance: modelSettings.current().SEEDANCE_MODEL }, generation: generationConfig.settings(modelSettings.current()), imageMaxCount: Number(modelSettings.current().OPENAI_IMAGE_MAX_COUNT), videoApiType: modelSettings.current().VIDEO_API_TYPE, publicAssetBaseUrl: modelSettings.current().PUBLIC_ASSET_BASE_URL, cloudMediaEnabled: cosStorage.enabled });
   if (req.method === 'PATCH' && pathname.startsWith('/api/projects/')) {
     const project = state.projects.find(item => item.id === pathname.split('/').pop());
     if (!project) return error(res, '找不到画布', 404);
@@ -414,6 +533,7 @@ async function api(req, res, pathname, url) {
     state.tasks = state.tasks.filter(task => !taskIds.has(task.id));
     state.results = state.results.filter(result => !belongsToProject(result));
     state.assets = state.assets.filter(asset => asset.projectId !== projectId);
+    if (state.projectAgents) delete state.projectAgents[projectId];
     await saveState(state);
     return send(res, 200, {ok:true});
   }
@@ -434,7 +554,7 @@ async function api(req, res, pathname, url) {
     Object.assign(shot, { name: body.name ?? shot.name, imagePrompt: body.imagePrompt ?? shot.imagePrompt, videoPrompt: body.videoPrompt ?? shot.videoPrompt, assetIds: body.assetIds ?? shot.assetIds, selectedImageId: Object.hasOwn(body, 'selectedImageId') ? body.selectedImageId : shot.selectedImageId, selectedVideoId: body.selectedVideoId ?? shot.selectedVideoId });
     await saveState(state); return send(res, 200, shot);
   }
-  if (req.method === 'POST' && pathname === '/api/assets') { const body = await jsonBody(req, 72_000_000); if (!body.name || !body.dataUrl) return error(res, '素材名称和文件不能为空'); if (body.projectId && !state.projects.some(item => item.id === body.projectId)) return error(res, '找不到画布', 404); const asset = { id: id('asset'), projectId: body.projectId || null, name: body.name, kind: body.kind || 'image', mime: body.mime || '', dataUrl: body.dataUrl, source: 'uploaded', createdAt: now() }; state.assets.unshift(asset); await saveState(state); await syncCloudMedia(asset, state); void mediaPreviews.warm(asset); return send(res, 201, publicMedia(asset)); }
+  if (req.method === 'POST' && pathname === '/api/assets') { const body = await jsonBody(req, 72_000_000); if (!body.name || !body.dataUrl) return error(res, '素材名称和文件不能为空'); if (body.projectId && !state.projects.some(item => item.id === body.projectId)) return error(res, '找不到画布', 404); const asset = { id: id('asset'), projectId: body.projectId || null, name: body.name, kind: body.kind || 'image', mime: body.mime || '', dataUrl: body.dataUrl, source: 'uploaded', createdAt: now() }; numberMedia(state.projects.find(project => project.id === asset.projectId), asset); state.assets.unshift(asset); await saveState(state); await syncCloudMedia(asset, state); void mediaPreviews.warm(asset); return send(res, 201, publicMedia(asset)); }
   if (req.method === 'DELETE' && pathname.startsWith('/api/assets/')) {
     const assetId = pathname.slice('/api/assets/'.length);
     const index = state.assets.findIndex(asset => asset.id === assetId);
@@ -447,76 +567,13 @@ async function api(req, res, pathname, url) {
     return send(res, 200, { ok: true, id: removed.id });
   }
   if (req.method === 'POST' && pathname === '/api/tasks') {
-    const body=await jsonBody(req);
-    if(!body.shotId||!['image','video'].includes(body.kind)||typeof body.prompt!=='string'||!body.prompt.trim())return error(res,'镜头、任务类型和提示词不能为空');
-    if(!state.shots.some(shot=>shot.id===body.shotId))return error(res,'找不到镜头',404);
-    if (body.imageNodeId !== undefined) {
-      const project = state.projects.find(item => item.id === state.shots.find(shot => shot.id === body.shotId).projectId);
-      if (body.kind !== 'image' || !project?.canvas?.generators?.some(node => node.id === body.imageNodeId)) return error(res,'生图节点不存在',400);
-      if (state.tasks.some(task => task.imageNodeId === body.imageNodeId && ['queued','running'].includes(task.status))) return error(res,'该节点正在生成，请等待完成',409);
-    }
-    if (body.inputImageId) {
-      const record = state.results.find(item => item.id === body.inputImageId) || state.assets.find(item => item.id === body.inputImageId);
-      if (body.kind !== 'video' || !record || kyyRecordKind(record) !== 'image') return error(res, '找不到参考图片', 400);
-      requireMedia(record);
-    }
-    const config=modelSettings.current(), params=body.params||{};
-    const referenceImageIds = body.referenceImageIds ?? [];
-    if (!Array.isArray(referenceImageIds) || referenceImageIds.length > 8 || referenceImageIds.some(id => typeof id !== 'string')) return error(res, '参考图片最多选择 8 张', 400);
-    if (body.kind !== 'image' && referenceImageIds.length) return error(res, '此参考图列表仅用于图片生成', 400);
-    for (const sourceId of referenceImageIds) {
-      const image = findMedia(state, sourceId);
-      if (!image || kyyRecordKind(image) !== 'image') return error(res, '参考图片不存在或类型不匹配', 400);
-      requireMedia(image);
-      if (configured('openai', config) && !['image/png', 'image/jpeg', 'image/webp'].includes(kyyRecordMime(image))) return error(res, '参考图生图支持 PNG、JPEG、WebP，请替换其他格式或演示图片', 400);
-    }
-    if (body.kind === 'image' && (body.prompt.length > 32000 || !imageSizes.includes(params.size || '1024x1536'))) return error(res, '图片提示词过长或尺寸不受支持', 400);
-    if(typeof params!=='object'||Array.isArray(params))return error(res,'无效的生成参数',400);
-    if (body.kind === 'image' && params.n !== undefined && (!Number.isInteger(params.n) || params.n < 1 || params.n > Number(config.OPENAI_IMAGE_MAX_COUNT))) return error(res, `生成数量必须是 1～${config.OPENAI_IMAGE_MAX_COUNT} 的整数`, 400);
-    if (body.kind === 'video') {
-      const limits = generationConfig.videoLimits(config);
-      params.duration ??= Math.max(limits.min, Math.min(limits.max, config.VIDEO_API_TYPE === 'openai' ? 8 : 6));
-      params.resolution ??= generationConfig.resolutionForSize(params.videoSize) || (limits.resolutions.includes('720p') ? '720p' : limits.resolutions[0]);
-      if (!Number.isInteger(params.duration) || params.duration < limits.min || params.duration > limits.max) return error(res, '视频时长超出模型设置范围', 400);
-      if (!limits.resolutions.includes(params.resolution)) return error(res, '该分辨率未在模型设置中启用', 400);
-    }
-    const videoMedia=body.videoMedia ?? body.kyyMedia;
-    if(body.videoMedia!==undefined&&body.kyyMedia!==undefined)return error(res,'不能同时提交两组视频素材',400);
-    if(videoMedia!==undefined&&body.kind!=='video')return error(res,'视频素材仅用于视频生成',400);
-    if(body.inputImageId&&videoMedia!==undefined)return error(res,'不能同时提交单图和多图素材',400);
-    if(body.kind==='video'&&videoMedia!==undefined){
-      const media=videoMedia, groups=[['referenceImageIds','image',9],['referenceVideoIds','video',3],['referenceAudioIds','audio',3]];
-      if(!media||typeof media!=='object'||Array.isArray(media))return error(res,'参考素材格式无效',400);
-      if(config.VIDEO_API_TYPE==='volcengine'&&(media.firstImageId||media.lastImageId||media.referenceAudioIds?.length||media.referenceVideoIds?.length))return error(res,'当前火山引擎模式仅支持参考图片',400);
-      for (const sourceId of [...groups.flatMap(([field])=>Array.isArray(media[field])?media[field]:[]),media.firstImageId,media.lastImageId].filter(Boolean)) requireMedia(findMedia(state,sourceId));
-      const hasSelected=groups.some(([field])=>(media[field]||[]).length)||media.firstImageId||media.lastImageId;
-      if(config.VIDEO_API_TYPE==='kyyReactApi'&&hasSelected&&!cosStorage.enabled&&!config.PUBLIC_ASSET_BASE_URL){const ids=[...(media.referenceImageIds||[]),...(media.referenceVideoIds||[]),...(media.referenceAudioIds||[]),media.firstImageId,media.lastImageId].filter(Boolean);const needsRelay=ids.some(sourceId=>{const record=state.assets.find(item=>item.id===sourceId)||state.results.find(item=>item.id===sourceId);return record?.dataUrl?.startsWith('data:') || record?.dataUrl?.startsWith('/api/video-results/');});if(needsRelay)return error(res,'请在模型设置填写公网 HTTPS 素材访问地址；本机素材需通过此地址供 kyyReactApi 读取。',400);}
-      for(const[field,kind,max]of groups){const ids=media[field]||[];if(!Array.isArray(ids)||ids.length>max)return error(res,field+' 最多选择 '+max+' 个素材',400);for(const sourceId of ids){const record=state.assets.find(item=>item.id===sourceId)||state.results.find(item=>item.id===sourceId);if(!record||kyyRecordKind(record)!==kind||!kyyMimeTypes.has(kyyRecordMime(record)))return error(res,'参考素材不存在、类型不匹配或格式不受支持',400);}}
-      for(const[field,kind]of[['firstImageId','image'],['lastImageId','image']])if(media[field]){const record=state.assets.find(item=>item.id===media[field])||state.results.find(item=>item.id===media[field]);if(!record||kyyRecordKind(record)!==kind||!kyyMimeTypes.has(kyyRecordMime(record)))return error(res,'首帧或尾帧素材不存在、类型不匹配或格式不受支持',400);}
-      if((media.firstImageId||media.lastImageId)&&groups.some(([field])=>(media[field]||[]).length))return error(res,'首帧/尾帧不能与多模态参考素材混用',400);
-      if((media.referenceAudioIds||[]).length&&!(media.referenceImageIds||[]).length&&!(media.referenceVideoIds||[]).length)return error(res,'参考音频必须同时包含图片或视频参考素材',400);
-    }
-    if(body.kind==='video'&&configured('seedance',config)){
-      try{
-        const media=videoMedia||{};
-        const ids=[body.inputImageId,...(media.referenceImageIds||[]),...(media.referenceVideoIds||[]),...(media.referenceAudioIds||[]),media.firstImageId,media.lastImageId].filter(Boolean);
-        if(config.VIDEO_API_TYPE==='openai'){
-          const records=ids.map(sourceId=>requireMedia(findMedia(state,sourceId)));
-          if(records.some(record=>kyyRecordKind(record)==='image'&&!['image/png','image/jpeg','image/webp'].includes(kyyRecordMime(record))))return error(res,'视频参考图仅支持 PNG、JPEG 或 WebP，请替换不支持的素材',400);
-          if(!cosStorage.enabled&&records.some(isLocalMedia)){
-            const protocol=req.headers['x-forwarded-proto']?.split(',')[0].trim() || (req.socket.encrypted?'https':'http');
-            const candidate=config.PUBLIC_ASSET_BASE_URL || req.headers.origin || protocol+'://'+req.headers.host;
-            try { config.PUBLIC_ASSET_BASE_URL=validateSettings({PUBLIC_ASSET_BASE_URL:candidate},config).PUBLIC_ASSET_BASE_URL; }
-            catch { return error(res,'视频参考图需要公网 HTTPS 地址，请通过公网 HTTPS 访问工作台，或在模型设置填写素材访问地址',400); }
-          }
-        }
-        const checked=videoMedia!==undefined?{...params,referenceImages:(media.referenceImageIds||[]).map(()=> 'https://asset-validation.invalid/image'),referenceVideos:(media.referenceVideoIds||[]).map(()=> 'https://asset-validation.invalid/video'),referenceAudios:(media.referenceAudioIds||[]).map(()=> 'https://asset-validation.invalid/audio'),firstImage:media.firstImageId?'https://asset-validation.invalid/first':params.firstImage,lastImage:media.lastImageId?'https://asset-validation.invalid/last':params.lastImage}:params;
-        videoRequest(body.prompt,body.inputImageUrl,checked,config);
-      }catch(err){return error(res,err.message,err.status||400);}
-    }
-    const taskParams={...params};if(body.kind==='video'&&videoMedia!==undefined)taskParams.videoMedia=videoMedia;
-    const task={id:id('task'),estimatedCost:generationConfig.estimate(body.kind,params,config),...(body.imageNodeId ? {imageNodeId:body.imageNodeId} : {}),shotId:body.shotId,kind:body.kind,prompt:body.prompt.trim(),inputImageUrl:body.inputImageUrl||null,inputImageId:body.inputImageId||null,referenceImageIds:[...new Set(referenceImageIds)],previousImageId:state.shots.find(shot=>shot.id===body.shotId).selectedImageId,params:taskParams,status:'queued',createdAt:now(),model:body.kind==='image'?config.OPENAI_IMAGE_MODEL:config.SEEDANCE_MODEL,...(body.kind==='video'?{videoApiType:config.VIDEO_API_TYPE,videoBaseUrl:config.SEEDANCE_BASE_URL}:{})};
-    state.tasks.unshift(task);await saveState(state);startTask(task,state,config);return send(res,202,task);
+    const body = await jsonBody(req);
+    const config = modelSettings.current();
+    const task = buildTask(body, state, req, config, state.shots.find(shot => shot.id === body?.shotId));
+    state.tasks.unshift(task);
+    await saveState(state);
+    startTask(task, state, config);
+    return send(res, 202, task);
   }
   if (req.method === 'POST' && pathname.startsWith('/api/results/')) { const result = state.results.find((r) => r.id === pathname.split('/').pop()); if (!result) return error(res, '找不到结果', 404); requireMedia(result); const body = await jsonBody(req); const shot = state.shots.find((s) => s.id === result.shotId); if (!shot) return error(res, '找不到镜头', 404); if (result.kind === 'image') shot.selectedImageId = result.id; if (result.kind === 'video') shot.selectedVideoId = result.id; await saveState(state); return send(res, 200, shot); }
   if (req.method === 'POST' && pathname === '/api/export') { const body = await jsonBody(req); const shotIds = body.shotIds || []; const shots = state.shots.filter((s) => shotIds.includes(s.id)); return send(res, 200, { ok: true, filename: `ai-media-flow-${Date.now()}.json`, manifest: shots.map((shot) => ({ name: shot.name, image: findMedia(state, shot.selectedImageId)?.name || null, video: state.results.find((r) => r.id === shot.selectedVideoId)?.name || null })) }); }
@@ -547,6 +604,7 @@ async function serve(req, res) {
     res.writeHead(200,{'content-type':mimeTypes[extname(file)]||'application/octet-stream','cache-control':'no-store','x-frame-options':'DENY'});res.end(req.method==='HEAD'?undefined:await readFile(file));
   }catch(err){if(res.headersSent)return res.destroy();error(res,err instanceof URIError?'地址格式无效':err.message||'服务器错误',err instanceof URIError?400:err.status||500);}
 }
+migrateMediaNumbers(await readState());
 await cleanExpiredMedia(true);
 await recoverTasks();
 let cloudCleanupPending;

@@ -6,6 +6,10 @@ import * as generationConfig from './public/generation-config.js';
 
 export const defaults = {
   ...generationConfig.defaults,
+  TEXT_API_TYPE: 'openai',
+  TEXT_BASE_URL: 'https://api.openai.com/v1',
+  TEXT_MODEL: '',
+  TEXT_API_KEY: '',
   OPENAI_API_KEY: '',
   OPENAI_BASE_URL: 'https://new.every-ai.cc/v1',
   OPENAI_IMAGE_MODEL: 'gpt-image-2',
@@ -16,7 +20,7 @@ export const defaults = {
   SEEDANCE_BASE_URL: 'https://new.every-ai.cc/v1',
   SEEDANCE_MODEL: 'doubao-seedance-2-0-mini-260615',
 };
-const secretFields = ['OPENAI_API_KEY', 'SEEDANCE_API_KEY'];
+const secretFields = ['TEXT_API_KEY', 'OPENAI_API_KEY', 'SEEDANCE_API_KEY'];
 const clearFields = secretFields.map(field => `CLEAR_${field}`);
 function invalid(message) { throw Object.assign(new Error(message), { status: 400 }); }
 
@@ -41,6 +45,11 @@ export function validateSettings(input, current) {
     } else if (field === 'OPENAI_IMAGE_MAX_COUNT') {
       if (!/^(?:[1-9]|10)$/.test(value)) invalid('生图上限必须是 1～10 的整数');
       next[field] = value;
+    } else if (field === 'TEXT_API_TYPE') {
+      if (value !== 'openai') invalid('文本模型暂时仅支持 OpenAI 兼容接口');
+      next[field] = value;
+    } else if (field === 'TEXT_MODEL' && !value) {
+      next[field] = '';
     } else if (field === 'VIDEO_API_TYPE') {
       if (!videoApiTypes.includes(value)) invalid('接口类型必须是火山引擎、OpenAI Video 或 kyyReactApi');
       next[field] = value;
@@ -70,6 +79,7 @@ export function validateSettings(input, current) {
       next[field] = '';
     }
   }
+  if (next.TEXT_API_KEY && !next.TEXT_MODEL) invalid('配置文本 API Key 时必须填写文本模型名称');
   if (Number(next.VIDEO_MIN_SECONDS) > Number(next.VIDEO_MAX_SECONDS)) invalid('视频时长下限不能大于上限');
   return next;
 }

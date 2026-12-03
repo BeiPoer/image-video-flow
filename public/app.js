@@ -2,6 +2,7 @@ import { projectVideos } from './video-confirmation.js';
 import { setStableMarkup, renderVideoCards } from './stable-render.js';
 import { imageRatios } from './image-sizes.js';
 import { bindSettings } from './settings.js';
+import { bindProjectAgent } from './project-agent.js';
 import * as generationConfig from './generation-config.js';
 
 const $ = selector => document.querySelector(selector);
@@ -36,8 +37,9 @@ const taskLabels = { queued:'排队中', running:'生成中', completed:'已完�
 const watchedVideoTaskIds = new Set();
 function taskTime(task) { return new Date(task.completedAt || task.createdAt).toLocaleString('zh-CN'); }
 
-async function request(path, options = {}) {
+async function request(path, { readStream = false, ...options } = {}) {
   const response = await fetch(path, { ...options, headers:{ 'content-type':'application/json', ...(options.headers || {}) } });
+  if (readStream && response.ok && response.headers.get('content-type')?.includes('application/x-ndjson')) return response.body;
   let payload;
   try { payload = await response.json(); } catch { throw new Error('服务响应异常，请检查后端是否运行'); }
   if(response.status===401){redirectToLogin();throw new Error('登录已过期，请重新输入访问密码');}
@@ -141,6 +143,14 @@ function reuseGeneration(id) {
   if(project?.canvas)project.canvas.hiddenNodeIds=(project.canvas.hiddenNodeIds||[]).filter(sourceId=>!visible.has(sourceId));
   const input=$('#'+(result.kind==='image'?'imagePrompt':'videoPrompt'));
   input.value=task?.prompt??result.prompt??'';
+  if (!task?.fixedMentions && !missing.length) {
+    const sources = refs.map(media);
+    const hasNumbered = sources.some(numberedLabel);
+    input.value = input.value.replace(/(?<![\w@])@图([1-9]\d*)/g, (token, position) => {
+      const index = Number(position) - 1;
+      return sources[index] ? '@' + referenceLabel(sources[index], index, hasNumbered) : token;
+    });
+  }
   if(result.kind==='image'){
     imageReferenceIds=restored;imageSize=params.size||'864x1536';$('#imageCount').value=String(params.n??1);renderImageRatios();
   }else{
@@ -159,10 +169,21 @@ function reuseGeneration(id) {
   showToast(warnings.length?'提示词已回填，请查看生成区的素材提示':'已回填提示词、参考素材和生成参数');
   saveProjectMaterials().catch(error=>showToast('回填成功，但素材布局保存失败：'+error.message));
 }
+function numberedLabel(item) {
+  if (!Number.isSafeInteger(item?.mediaNumber)) return '';
+  return (item.kind === 'video' ? '视频' : '图') + item.mediaNumber;
+}
+function referenceLabel(item, index, hasNumbered) {
+  return numberedLabel(item) || (hasNumbered ? '外部图' : '图') + (index + 1);
+}
+function numberBadge(item) {
+  const label = numberedLabel(item);
+  return label ? '<span class="material-number">' + label + '</span>' : '';
+}
 function imageCard(item) {
   if (item.deletedAt) return deletedImageCard(item,true);
   const selected=selectedImageIds.includes(item.id);
-  return '<article class="material-thumb image-card confirmed '+(selected?'video-selected':'')+'" data-image-id="'+esc(item.id)+'"><div class="material-thumb-picture"><button type="button" class="material-preview-button" draggable="true" data-drag-image="'+esc(item.id)+'" data-preview-image="'+esc(item.id)+'" aria-label="预览'+esc(item.name)+'">'+preview(item)+'</button><button type="button" class="material-remove" data-action="remove-confirm" aria-label="从确认区移除'+esc(item.name)+'" title="从确认区移除">×</button>'+reuseGenerationButton(item)+'</div><span class="material-name" title="'+esc(item.name)+'">'+esc(item.name)+'</span><div class="material-thumb-actions"><button type="button" data-action="video-select">'+(selected?'✓ 视频已选':'用于视频')+'</button></div></article>';
+  return '<article class="material-thumb image-card confirmed '+(selected?'video-selected':'')+'" data-image-id="'+esc(item.id)+'"><div class="material-thumb-picture"><button type="button" class="material-preview-button" draggable="true" data-drag-image="'+esc(item.id)+'" data-preview-image="'+esc(item.id)+'" aria-label="预览'+esc(item.name)+'">'+preview(item)+'</button><button type="button" class="material-remove" data-action="remove-confirm" aria-label="从确认区移除'+esc(item.name)+'" title="从确认区移除">×</button>'+reuseGenerationButton(item)+'</div><span class="material-name" title="'+esc(item.name)+'">'+numberBadge(item)+esc(item.name)+'</span><div class="material-thumb-actions"><button type="button" data-action="video-select">'+(selected?'✓ 视频已选':'用于视频')+'</button></div></article>';
 }
 function prepImages() {
   const shots = new Set(state.shots.filter(shot=>shot.projectId===projectId).map(shot=>shot.id));
@@ -177,14 +198,15 @@ function prepThumbnail(item) {
     return `<article class="material-thumb image-task-placeholder" data-image-task-id="${esc(task.id)}" aria-label="${task.status==='queued'?'图片排队中':'图片生成中'}"><div class="image-task-preview"><span class="image-task-spinner" aria-hidden="true"></span><strong>${task.status==='queued'?'排队中':'生成中'}</strong></div><p class="image-task-prompt" title="${esc(task.prompt)}">${esc(task.prompt)}</p><time>${esc(new Date(task.createdAt).toLocaleString('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit'}))} 提交</time></article>`;
   }
   const selected=imageReferenceIds.includes(item.id),confirmed=confirmedIds.includes(item.id);
-  return '<article class="material-thumb '+(selected?'reference-selected':'')+'" data-image-id="'+esc(item.id)+'"><div class="material-thumb-picture"><button type="button" class="material-preview-button" draggable="true" data-drag-image="'+esc(item.id)+'" data-preview-image="'+esc(item.id)+'" aria-label="预览'+esc(item.name)+'" title="点击预览，拖入参考图区">'+preview(item)+'</button><button type="button" class="material-remove" data-action="remove-prep" aria-label="移除'+esc(item.name)+'" title="从工作区移除，原始图片保留">×</button>'+reuseGenerationButton(item)+'</div><span class="material-name" title="'+esc(item.name)+'">'+esc(item.name)+'</span><div class="material-thumb-actions"><button type="button" data-action="use-image" '+(selected?'disabled':'')+'>'+(selected?'已添加参考':'添加参考')+'</button><button type="button" data-action="'+(confirmed?'remove-confirm':'confirm')+'">'+(confirmed?'✓ 已确认':'加入确认区')+'</button></div></article>';
+  return '<article class="material-thumb '+(selected?'reference-selected':'')+'" data-image-id="'+esc(item.id)+'"><div class="material-thumb-picture"><button type="button" class="material-preview-button" draggable="true" data-drag-image="'+esc(item.id)+'" data-preview-image="'+esc(item.id)+'" aria-label="预览'+esc(item.name)+'" title="点击预览，拖入参考图区">'+preview(item)+'</button><button type="button" class="material-remove" data-action="remove-prep" aria-label="移除'+esc(item.name)+'" title="从工作区移除，原始图片保留">×</button>'+reuseGenerationButton(item)+'</div><span class="material-name" title="'+esc(item.name)+'">'+numberBadge(item)+esc(item.name)+'</span><div class="material-thumb-actions"><button type="button" data-action="use-image" '+(selected?'disabled':'')+'>'+(selected?'已添加参考':'添加参考')+'</button><button type="button" data-action="'+(confirmed?'remove-confirm':'confirm')+'">'+(confirmed?'✓ 已确认':'加入确认区')+'</button></div></article>';
 }
 function referenceThumbnail(id,index,video=false) {
-  const item=media(id),label='图'+(index+1)+(video&&['kyyReactApi','openai'].includes(state.videoApiType)&&$('#videoFrameMode').value==='frames'?(index===0?' · 首帧':' · 尾帧'):'');
+  const item=media(id),hasNumbered=(video?selectedImageIds:imageReferenceIds).some(sourceId=>numberedLabel(media(sourceId)));
+  const label=referenceLabel(item,index,hasNumbered)+(video&&['kyyReactApi','openai'].includes(state.videoApiType)&&$('#videoFrameMode').value==='frames'?(index===0?' · 首帧':' · 尾帧'):'');
   return '<article class="reference-image"><button type="button" data-preview-image="'+esc(id)+'" aria-label="预览'+(video?'视频':'')+'参考'+label+'：'+esc(item.name)+'">'+preview(item)+'</button><span class="reference-number">'+label+'</span><button type="button" class="material-remove" '+(video?'data-remove-video-reference':'data-remove-reference')+'="'+esc(id)+'" aria-label="取消'+(video?'视频':'')+'引用'+esc(item.name)+'" title="只取消本次引用，不移除素材">×</button><small>'+esc(item.name)+'</small></article>';
 }
 function deletedImageCard(item,confirmed=false) {
-  return '<article class="material-thumb" data-image-id="'+esc(item.id)+'"><div class="material-thumb-picture">'+preview(item)+'<button type="button" class="material-remove" data-action="'+(confirmed?'remove-confirm':'remove-prep')+'" aria-label="移除占位'+esc(item.name)+'">×</button>'+reuseGenerationButton(item)+'</div><span class="material-name">'+esc(item.name)+'</span><small>资源已删除，不可作为参考图</small></article>';
+  return '<article class="material-thumb" data-image-id="'+esc(item.id)+'"><div class="material-thumb-picture">'+preview(item)+'<button type="button" class="material-remove" data-action="'+(confirmed?'remove-confirm':'remove-prep')+'" aria-label="移除占位'+esc(item.name)+'">×</button>'+reuseGenerationButton(item)+'</div><span class="material-name">'+numberBadge(item)+esc(item.name)+'</span><small>资源已删除，不可作为参考图</small></article>';
 }
 function renderImageReferences() {
   setStableMarkup($('#imageReferenceTray'),imageReferenceIds.length?imageReferenceIds.map((id,index)=>referenceThumbnail(id,index)).join(''):'<div class="reference-drop-empty"><span>＋</span><b>将上方素材拖到这里作为参考图</b><small>也可直接拖入本地图片，或使用素材下方的“添加参考”</small></div>');
@@ -196,7 +218,7 @@ function bindPromptMentions(id,getReferences) {
   let matches=[],active=0,range=null,composing=false;
   let resizeObserver;
   function highlightText() {
-    setStableMarkup(highlight,esc(input.value).replace(/(?<![\w@])@图([1-9]\d*)/g,'<span class="prompt-mention-token" data-reference="$1">$&</span>')+'\u200b');
+    setStableMarkup(highlight,esc(input.value).replace(/(?<![\w@])@(?:外部)?图([1-9]\d*)/g,'<span class="prompt-mention-token" data-reference="$1">$&</span>')+'\u200b');
     if(!input.clientWidth)return;
     const style=getComputedStyle(input);
     for(const property of textStyles)highlight.style[property]=style[property];
@@ -231,8 +253,8 @@ function bindPromptMentions(id,getReferences) {
     if(!match||/[\w@]/.test(before[match.index-1]||''))return close();
     const query=match[1].toLocaleLowerCase();
     const references=getReferences();
-    // shortcut: @图N follows the current order; use ID-backed tokens if mentions must survive reference removal/reordering.
-    matches=references.map((item,index)=>({...item,number:index+1,label:'图'+(index+1)})).filter(item=>item.label.includes(query)||item.name.toLocaleLowerCase().includes(query));
+    const hasNumbered=references.some(numberedLabel);
+    matches=references.map((item,index)=>({...item,number:item.mediaNumber||index+1,label:referenceLabel(item,index,hasNumbered)})).filter(item=>item.label.includes(query)||item.name.toLocaleLowerCase().includes(query));
     range={start:match.index,end:input.selectionStart};active=Math.min(active,Math.max(0,matches.length-1));
     const empty=references.length?'没有匹配的参考图，试试编号或素材名':'请先在上方参考图区添加图片';
     setStableMarkup(menu,matches.length?matches.map((item,index)=>'<div id="'+id+'Mention'+index+'" class="mention-option" data-reference="'+item.number+'" role="option" aria-selected="'+(index===active)+'" data-mention-index="'+index+'">'+item.label+'</div>').join(''):'<div class="mention-empty" role="status">'+empty+'</div>');
@@ -375,13 +397,13 @@ function renderVideoResults() {
   const cards=tasks.filter(task=>['completed','queued','running'].includes(task.status)).flatMap(task=>{
     const result=state.results.find(item=>item.taskId===task.id);
     if(task.status==='completed'&&!result)return [];
-    const done=task.status==='completed',title=done?(result.name||'视频结果'):task.status==='queued'?'视频排队中':'视频生成中';
+    const done=task.status==='completed',title=done?([numberedLabel(result),result.name||'视频结果'].filter(Boolean).join(' · ')):task.status==='queued'?'视频排队中':'视频生成中';
     const progress=Number.isFinite(task.progress)?Math.floor(Math.max(0,Math.min(100,task.progress))):null;
     const progressLabel=progress===null?(task.status==='queued'?'排队中':'进度暂不可用'):progress+'%';
     const progressHint=task.upstreamStatus==='saving'?'正在保存视频…':progress===100?'生成完成，正在准备视频…':'可继续创作，完成后自动显示';
     const frame=done?preview(result):'<div class="video-pending-art"><span class="video-pending-icon" aria-hidden="true">▷</span><span class="video-pending-spinner" aria-hidden="true"></span><strong>'+title+'</strong><div class="video-progress"><progress max="100" '+(progress===null?'':'value="'+progress+'" ')+'aria-label="视频生成进度"></progress><span>'+progressLabel+'</span></div><small>'+progressHint+'</small></div>';
     const details=[task.params?.duration?task.params.duration+' 秒':'',task.params?.ratio||task.params?.videoSize||'',task.params?.resolution||''].filter(Boolean).join(' · ');
-    return [{id:task.id,html:'<div class="video-result-frame" aria-label="'+esc(title)+'">'+frame+'</div><div class="video-result-info"><div class="video-result-heading"><b title="'+esc(title)+'">'+esc(title)+'</b><span class="video-state '+(done?'done':'working')+'">'+(done?(result.deletedAt?'已删除':'已完成'):'处理中')+'</span></div><p class="video-result-prompt" title="'+esc(task.prompt)+'">'+esc(task.prompt)+'</p><div class="video-result-meta"><span>'+esc(details)+'</span><time>'+esc(new Date(task.createdAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))+'</time></div></div>'+'<div class="video-card-actions">'+(done?reuseGenerationButton(result):'')+(done&&!result.deletedAt&&projectVideos(state,projectId).some(item=>item.id===result.id)?'<button type="button" class="outline-button" data-confirm-video="'+esc(result.id)+'">＋ 加入确认区</button>':'<small>'+(result?.deletedAt?'资源已删除':'完成后自动加入视频确认区')+'</small>')+'</div>'}];
+    return [{id:task.id,html:'<div class="video-result-frame" '+(done?'data-agent-locate="'+esc(result.id)+'" draggable="true" data-drag-image="'+esc(result.id)+'" ':'')+'aria-label="'+esc(title)+'">'+frame+'</div><div class="video-result-info"><div class="video-result-heading"><b title="'+esc(title)+'">'+esc(title)+'</b><span class="video-state '+(done?'done':'working')+'">'+(done?(result.deletedAt?'已删除':'已完成'):'处理中')+'</span></div><p class="video-result-prompt" title="'+esc(task.prompt)+'">'+esc(task.prompt)+'</p><div class="video-result-meta"><span>'+esc(details)+'</span><time>'+esc(new Date(task.createdAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))+'</time></div></div>'+'<div class="video-card-actions">'+(done?reuseGenerationButton(result):'')+(done&&!result.deletedAt&&projectVideos(state,projectId).some(item=>item.id===result.id)?'<button type="button" class="outline-button" data-confirm-video="'+esc(result.id)+'">＋ 加入确认区</button>':'<small>'+(result?.deletedAt?'资源已删除':'完成后自动加入视频确认区')+'</small>')+'</div>'}];
   });
   renderVideoCards($('#videoResults'),cards);
   renderConfirmedVideos();
@@ -391,7 +413,7 @@ function renderConfirmedVideos() {
   const results=projectVideos(state,projectId).filter(result=>result.videoConfirmed!==false);
   $('#confirmedVideoCount').textContent=results.length+' 个';
   $('#confirmedVideosEmpty').hidden=results.length>0;
-  renderVideoCards($('#confirmedVideos'),results.map(result=>({id:result.id,html:'<div class="video-result-frame">'+preview(result)+'</div><div class="confirmed-video-info"><b>'+esc(result.name)+'</b><p title="'+esc(result.prompt||'')+'">'+esc(result.prompt||'')+'</p></div><div class="video-card-actions">'+reuseGenerationButton(result)+'<button type="button" class="primary-button" data-download-video="'+esc(result.id)+'" '+(result.deletedAt?'disabled':'')+'>↓ 下载视频</button><button type="button" class="outline-button" data-unconfirm-video="'+esc(result.id)+'">移除</button></div>'})));
+  renderVideoCards($('#confirmedVideos'),results.map(result=>({id:result.id,html:'<div class="video-result-frame" draggable="true" data-drag-image="'+esc(result.id)+'" data-agent-locate="'+esc(result.id)+'">'+preview(result)+'</div><div class="confirmed-video-info"><b>'+numberBadge(result)+esc(result.name)+'</b><p title="'+esc(result.prompt||'')+'">'+esc(result.prompt||'')+'</p></div><div class="video-card-actions">'+reuseGenerationButton(result)+'<button type="button" class="primary-button" data-download-video="'+esc(result.id)+'" '+(result.deletedAt?'disabled':'')+'>↓ 下载视频</button><button type="button" class="outline-button" data-unconfirm-video="'+esc(result.id)+'">移除</button></div>'})));
 }
 async function confirmVideo(id,confirmed) {
   if(videoConfirmationWrites.has(id))return;
@@ -431,6 +453,7 @@ function render() {
   if(previewImageId&&(!media(previewImageId)||media(previewImageId).deletedAt))$('#imagePreviewDialog').close();
   const inProject=Boolean(currentProject());
   $('#homePage').hidden=inProject;$('#workspacePage').hidden=!inProject;
+  projectAgentPanel?.render();
   $('#projectNavigation').hidden=!inProject;$('#historyButton').hidden=!inProject;
   document.title=inProject?(currentProject().name||'项目')+' · AI Media Flow':'AI Media Flow · 项目首页';
   if(!inProject){renderHome();updateVideoMode();return;}
@@ -590,9 +613,16 @@ function saveProjectMaterials() {
   if (!project) return Promise.resolve();
   const canvas = { ...structuredClone(project.canvas || {}), workflow:'confirmed-materials-v1', positions:project.canvas?.positions || {}, viewport:project.canvas?.viewport || {x:0,y:0,zoom:1}, assetIds:[...new Set(confirmedIds)] };
   project.canvas = canvas;
-  localCanvases.set(project.id, structuredClone(canvas));
+  localCanvases.set(project.id, canvas);
   $('#saveStatus').textContent = '保存中…';
-  const operation = projectSaveQueue.catch(() => {}).then(() => post('/api/projects/' + project.id, {canvas}, 'PATCH')).then(() => { if (project.id === projectId) $('#saveStatus').textContent = '已保存'; }).catch(error => { if (project.id === projectId) $('#saveStatus').textContent = '保存失败，点击重试'; throw error; });
+  const operation = projectSaveQueue.catch(() => {}).then(() => post('/api/projects/' + project.id, {canvas}, 'PATCH')).then(() => {
+    if (localCanvases.get(project.id) === canvas) {
+      localCanvases.delete(project.id);
+      refreshVersion++;
+      scheduleRefresh();
+    }
+    if (project.id === projectId) $('#saveStatus').textContent = '已保存';
+  }).catch(error => { if (project.id === projectId) $('#saveStatus').textContent = '保存失败，点击重试'; throw error; });
   projectSaveQueue = operation;
   return operation;
 }
@@ -632,13 +662,19 @@ async function generateImage() {
   const prompt=$('#imagePrompt').value.trim(),refs=[...imageReferenceIds],size=imageSize,n=Number($('#imageCount').value);
   $('#imageError').hidden=true;
   if(!Number.isInteger(n)||n<1||n>state.imageMaxCount){$('#imageError').textContent='生成数量必须是 1～'+state.imageMaxCount+' 的整数';$('#imageError').hidden=false;return;}
+  if (!refs.length && /(?<![\w@])@(?:外部)?图[1-9]\d*/.test(prompt)) {
+    $('#imageError').textContent = '请先把提示词里引用的图片加入参考图区';
+    $('#imageError').hidden = false;
+    return;
+  }
   const invalid=!prompt?'请填写图片提示词':refs.some(id=>!prepIds.includes(id)||!media(id)||media(id).deletedAt)?'参考图片已不存在，请重新选择':refs.length>8?'参考生图最多选择 8 张图片':state.providers.openai==='configured'&&refs.some(id=>!imageMime.has(mime(media(id))))?'参考生图支持 PNG、JPEG、WebP':'';
   if(invalid){$('#imageError').textContent=invalid;$('#imageError').hidden=false;return;}
   submittingImage=true;renderPrep();let targetProject=projectId;
   try{
     targetProject ||= await ensureProject();
     const shot=await post('/api/shots',{projectId:targetProject,name:prompt.slice(0,32),imagePrompt:prompt});state.shots.unshift(shot);
-    const task=await post('/api/tasks',{shotId:shot.id,kind:'image',prompt,referenceImageIds:refs,params:{size,n}});state.tasks.unshift(task);watchedImageTaskIds.add(task.id);
+    const fixedMentions = refs.some(id => numberedLabel(media(id)));
+    const task=await post('/api/tasks',{shotId:shot.id,kind:'image',prompt,referenceImageIds:refs,params:{size,n},...(fixedMentions ? { fixedMentions } : {})});state.tasks.unshift(task);watchedImageTaskIds.add(task.id);
     refreshVersion++;render();scheduleRefresh();
     showToast('已提交 '+n+' 张图片，可继续提交新任务');
   }catch(error){if(projectId===targetProject){$('#imageError').textContent=error.message;$('#imageError').hidden=false;}else showToast(error.message);}
@@ -654,6 +690,7 @@ async function generateVideo() {
   if (records.length > 9) return showToast('最多选择 9 张参考图片');
   const params = { duration:Number($('#videoDuration').value), resolution:$('#videoResolution').value, ratio:$('#videoRatio').value };
   let body = { kind:'video', prompt, params, inputImageUrl:external || null };
+  if (!external && records.some(numberedLabel)) body.fixedMentions = true;
   if (['kyyReactApi','openai'].includes(type)) {
     if ($('#videoFrameMode').value === 'frames') { if (records.length > 2 || !records.length) return showToast('首尾帧模式请选择 1 或 2 张图片'); body.videoMedia = external ? {} : { firstImageId:records[0].id, lastImageId:records[1]?.id || '' }; if(external){body.params.firstImage=external;body.inputImageUrl=null;} }
     else body.videoMedia = { referenceImageIds:external ? [] : records.map(item => item.id), referenceVideoIds:[], referenceAudioIds:[] };
@@ -705,10 +742,50 @@ window.addEventListener('dragover',event=>{
 window.addEventListener('dragleave',()=>{if(--dragDepth<=0)clearDrop();});window.addEventListener('blur',clearDrop);
 window.addEventListener('drop',event=>{
   const onReference=Boolean(event.target.closest('#imageReferenceZone')),onVideo=Boolean(event.target.closest('#videoReferenceZone'));clearDrop();
-  if(isMaterialDrag(event)){event.preventDefault();if(onReference||onVideo)dropReference(event,onVideo);draggingMaterial=false;return;}
+  if(isMaterialDrag(event)){
+    event.preventDefault();
+    if (projectAgentPanel && event.target.closest('#projectAgent')) {
+      try {
+        const value = JSON.parse(event.dataTransfer.getData(materialDragType));
+        if (value.projectId === projectId) projectAgentPanel.drop(value.id);
+      } catch { /* Ignore foreign drag payloads. */ }
+    } else if(onReference||onVideo)dropReference(event,onVideo);
+    draggingMaterial=false;return;
+  }
   const files=[...(event.dataTransfer?.files||[])];if(!files.length)return;
   event.preventDefault();if(onVideo)return showToast('请先上传并确认素材，再拖入视频参考图区');uploadFiles(files,onReference).catch(error=>showToast(error.message));
 });
+function agentAssets() {
+  const shots = new Set(state.shots.filter(shot => shot.projectId === projectId).map(shot => shot.id));
+  return [...state.assets.filter(item => item.projectId === projectId), ...state.results.filter(item => shots.has(item.shotId))]
+    .filter(numberedLabel)
+    .map(item => ({
+      id: item.id, label: numberedLabel(item), kind: item.kind, name: item.name,
+      thumbnail: item.thumbnailUrl, available: !item.deletedAt && Boolean(item.dataUrl),
+    }));
+}
+function locateAgentAsset(id) {
+  const item = media(id);
+  if (!item || item.deletedAt) return showToast('素材已失效');
+  const node = [...document.querySelectorAll('[data-image-id],[data-agent-locate]')]
+    .find(element => element.dataset.imageId === id || element.dataset.agentLocate === id);
+  if (!node) {
+    if (item.kind === 'image') openImagePreview(id);
+    else showToast('这段视频未显示在工作区');
+    return;
+  }
+  node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  node.classList.add('agent-located');
+  setTimeout(() => node.classList.remove('agent-located'), 1600);
+}
+const projectAgentPanel = document.getElementById?.('projectAgent') ? bindProjectAgent({
+  $, request, state, currentProject, assetsForProject: agentAssets, locate: locateAgentAsset, sourceUrl,
+  flushMaterials: () => projectSaveQueue,
+  onGeneration: () => refresh().catch(error => {
+    showToast('任务已提交，状态暂时未刷新：' + error.message);
+    scheduleRefresh();
+  }),
+}) : null;
 renderImageRatios();
-bindSettings({ $, request, state, showToast, render, updateMode:updateVideoMode });
+bindSettings({ $, request, state, showToast, render, updateMode:()=>{updateVideoMode();projectAgentPanel?.refresh();} });
 refresh().catch(error => {$('#homeLoading').textContent='项目读取失败，请刷新重试。';showToast(error.message);});

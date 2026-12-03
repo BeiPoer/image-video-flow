@@ -10,14 +10,14 @@ async function openSettings() {
     const values = await request('/api/settings');
     const form = $('#settingsForm'); form.reset();
     settingsToken = values.settingsToken;
-    for (const name of ['OPENAI_BASE_URL', 'OPENAI_IMAGE_MODEL', 'OPENAI_IMAGE_MAX_COUNT', 'SEEDANCE_BASE_URL', 'SEEDANCE_MODEL', 'VIDEO_API_TYPE', 'PUBLIC_ASSET_BASE_URL']) form.elements[name].value = values[name];
+    for (const name of ['TEXT_API_TYPE', 'TEXT_BASE_URL', 'TEXT_MODEL', 'OPENAI_BASE_URL', 'OPENAI_IMAGE_MODEL', 'OPENAI_IMAGE_MAX_COUNT', 'SEEDANCE_BASE_URL', 'SEEDANCE_MODEL', 'VIDEO_API_TYPE', 'PUBLIC_ASSET_BASE_URL']) form.elements[name].value = values[name];
     for (const [name, value] of Object.entries(generationConfig.settings(values))) form.elements[name].value = value;
     for (const input of form.querySelectorAll('[data-supported-resolution]')) input.checked = form.elements.VIDEO_RESOLUTIONS.value.split(',').includes(input.value);
     updateDurationLimit();
     lastVideoType = values.VIDEO_API_TYPE || 'openai';
     $('#publicAssetBaseField').hidden = !['kyyReactApi','openai'].includes(lastVideoType) || state.cloudMediaEnabled;
     $('#publicAssetHelp').hidden = !['kyyReactApi','openai'].includes(lastVideoType) || state.cloudMediaEnabled;
-    for (const [name, label] of [['OPENAI_API_KEY', '#openaiKeyState'], ['SEEDANCE_API_KEY', '#seedanceKeyState']]) {
+    for (const [name, label] of [['TEXT_API_KEY', '#textKeyState'], ['OPENAI_API_KEY', '#openaiKeyState'], ['SEEDANCE_API_KEY', '#seedanceKeyState']]) {
       const configured = values[name + '_CONFIGURED'];
       form.elements[name].value = '';
       form.elements[name].placeholder = configured ? '********（已配置，留空保留）' : '尚未配置，请输入 API Key';
@@ -35,7 +35,7 @@ async function saveSettings(event) {
   const form = event.currentTarget;
   const values = Object.fromEntries(new FormData(form));
   values.VIDEO_RESOLUTIONS = [...form.querySelectorAll('[data-supported-resolution]')].filter(input=>input.checked).map(input=>input.value).join(',');
-  for (const name of ['CLEAR_OPENAI_API_KEY', 'CLEAR_SEEDANCE_API_KEY']) {
+  for (const name of ['CLEAR_TEXT_API_KEY', 'CLEAR_OPENAI_API_KEY', 'CLEAR_SEEDANCE_API_KEY']) {
     values[name] = form.elements[name].checked;
     if (values[name]) values[name.replace('CLEAR_', '')] = '';
   }
