@@ -50,6 +50,9 @@ test('video choices are inline radios; duration slider and number stay synchroni
   assert.equal(vm.runInContext('selectedImageIds.length',context),2);
   assert.match(node('toast').textContent,/最多添加 2 张/);
   assert.match(node('videoPicker').innerHTML,/首帧/);assert.match(node('videoPicker').innerHTML,/尾帧/);
+  vm.runInContext("state.videoApiType='volcengine';selectedImageIds=[];updateVideoMode();for(const item of state.assets)chooseImage(item.id)",context);
+  assert.equal(vm.runInContext('selectedImageIds.length',context),9);
+  assert.match(node('toast').textContent,/最多添加 9 张/);
   const labels=generationConfig.resolutions.map(value=>({value,box:{},closest(){return this.box;}}));
   const ratioChoices=generationConfig.videoRatios('kyyReactApi').map(value=>({value}));
   context.document.querySelectorAll=selector=>selector==='[data-video-option="videoResolution"]'?labels:selector==='[data-video-option="videoRatio"]'?ratioChoices:[];

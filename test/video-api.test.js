@@ -4,6 +4,12 @@ import { generateVideo, videoRequest } from '../video-api.js';
 import { defaults, validateSettings } from '../model-settings.js';
 const config = { ...defaults, VIDEO_API_TYPE: 'volcengine', SEEDANCE_BASE_URL: 'https://provider.example/root/', SEEDANCE_API_KEY: 'video-mock-secret' };
 const png = 'data:image/png;base64,aW1hZ2U=';
+test('Ark sends nine reference images in selection order and rejects a tenth', () => {
+  const referenceImages = Array.from({length:9}, (_, i) => 'https://media.example.test/' + i + '.png');
+  const {body} = videoRequest('test', null, {referenceImages}, config);
+  assert.deepEqual(body.content.slice(1), referenceImages.map(url => ({type:'image_url', image_url:{url}, role:'reference_image'})));
+  assert.throws(() => videoRequest('test', png, {referenceImages}, config), /9 张/);
+});
 test('OpenAI-compatible ratios and resolution reach Seedance metadata in every input mode', () => {
   const cfg={...config,VIDEO_API_TYPE:'openai'};
   const modes=[{}, {referenceImages:[]}, {referenceImages:['https://media.example.test/ref.png']}, {firstImage:'https://media.example.test/first.png',lastImage:'https://media.example.test/last.png'}];

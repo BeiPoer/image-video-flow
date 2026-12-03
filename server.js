@@ -217,7 +217,7 @@ async function runTask(task, state, config = modelSettings.current()) {
         if(task.videoApiType==='openai'&&isLocalMedia(record))return config.PUBLIC_ASSET_BASE_URL+'/api/media/'+encodeURIComponent(sourceId);
         return record.dataUrl;
       };
-      if (!task.remoteTaskId && ['kyyReactApi','openai'].includes(task.videoApiType) && (task.params.videoMedia || task.params.kyyMedia)) {
+      if (!task.remoteTaskId && (task.params.videoMedia || task.params.kyyMedia)) {
         const selections=task.params.videoMedia || task.params.kyyMedia; videoParams={...task.params}; delete videoParams.videoMedia; delete videoParams.kyyMedia;
         for(const [source,target] of [['referenceImageIds','referenceImages'],['referenceVideoIds','referenceVideos'],['referenceAudioIds','referenceAudios']]){
           const ids=selections[source]||[];
@@ -482,11 +482,12 @@ async function api(req, res, pathname, url) {
     }
     const videoMedia=body.videoMedia ?? body.kyyMedia;
     if(body.videoMedia!==undefined&&body.kyyMedia!==undefined)return error(res,'不能同时提交两组视频素材',400);
-    if(videoMedia!==undefined&&(body.kind!=='video'||!['openai','kyyReactApi'].includes(config.VIDEO_API_TYPE)))return error(res,'当前接口不支持多图或首尾帧素材',400);
+    if(videoMedia!==undefined&&body.kind!=='video')return error(res,'视频素材仅用于视频生成',400);
     if(body.inputImageId&&videoMedia!==undefined)return error(res,'不能同时提交单图和多图素材',400);
     if(body.kind==='video'&&videoMedia!==undefined){
       const media=videoMedia, groups=[['referenceImageIds','image',9],['referenceVideoIds','video',3],['referenceAudioIds','audio',3]];
       if(!media||typeof media!=='object'||Array.isArray(media))return error(res,'参考素材格式无效',400);
+      if(config.VIDEO_API_TYPE==='volcengine'&&(media.firstImageId||media.lastImageId||media.referenceAudioIds?.length||media.referenceVideoIds?.length))return error(res,'当前火山引擎模式仅支持参考图片',400);
       for (const sourceId of [...groups.flatMap(([field])=>Array.isArray(media[field])?media[field]:[]),media.firstImageId,media.lastImageId].filter(Boolean)) requireMedia(findMedia(state,sourceId));
       const hasSelected=groups.some(([field])=>(media[field]||[]).length)||media.firstImageId||media.lastImageId;
       if(config.VIDEO_API_TYPE==='kyyReactApi'&&hasSelected&&!cosStorage.enabled&&!config.PUBLIC_ASSET_BASE_URL){const ids=[...(media.referenceImageIds||[]),...(media.referenceVideoIds||[]),...(media.referenceAudioIds||[]),media.firstImageId,media.lastImageId].filter(Boolean);const needsRelay=ids.some(sourceId=>{const record=state.assets.find(item=>item.id===sourceId)||state.results.find(item=>item.id===sourceId);return record?.dataUrl?.startsWith('data:') || record?.dataUrl?.startsWith('/api/video-results/');});if(needsRelay)return error(res,'请在模型设置填写公网 HTTPS 素材访问地址；本机素材需通过此地址供 kyyReactApi 读取。',400);}

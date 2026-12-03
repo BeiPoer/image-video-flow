@@ -93,6 +93,10 @@ export function videoRequest(prompt, image, params = {}, config) {
     return { type, path: '/v2/model-center/tasks', body: { ...body, duration, aspect_ratio: ratio, resolution, generate_audio: false, ...refs('reference_images',imageRefs), ...refs('reference_videos',videoRefs), ...refs('reference_audios',audioRefs), ...(params.firstImage?{first_image:media(params.firstImage)}:{}), ...(params.lastImage?{last_image:media(params.lastImage)}:{}) } };
   }
   const content = [{ type: 'text', text: prompt.trim() }];
+  const images = params.referenceImages ?? [];
+  if (!Array.isArray(images)) invalid('参考图片必须是列表');
+  if (images.length + (image ? 1 : 0) > 9) invalid('参考图片数量超过 9 张上限');
+  for (const url of images) content.push({ type: 'image_url', image_url: { url: checkImage(url) }, role: 'reference_image' });
   if (image) content.push({ type: 'image_url', image_url: { url: image }, role: 'reference_image' });
   return { type, path: '/contents/generations/tasks', body: { model: body.model, content, ratio, resolution, duration, generate_audio: false } };
 }

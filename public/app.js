@@ -579,7 +579,7 @@ function chooseImage(id) {
   if(media(id)?.deletedAt)return showToast('资源已删除，不能作为参考图');
   if(!confirmedIds.includes(id)||!media(id))return showToast('请先将这张图片加入素材确认区');
   if(selectedImageIds.includes(id))return;
-  const max=['kyyReactApi','openai'].includes(state.videoApiType)?($('#videoFrameMode').value==='frames'?2:9):1;
+  const max=['kyyReactApi','openai'].includes(state.videoApiType)&&$('#videoFrameMode').value==='frames'?2:9;
   if(selectedImageIds.length>=max)return showToast('当前视频模式最多添加 '+max+' 张参考图，请先取消已有引用');
   selectedImageIds.push(id);renderConfirmed();renderVideo();
 }
@@ -651,13 +651,16 @@ async function generateVideo() {
   if(selectedImageIds.some(id=>media(id)?.deletedAt))return showToast('参考图片已删除，请重新选择');
   const records = selectedImageIds.filter(id => confirmedIds.includes(id)).map(media).filter(Boolean); if (!records.length) return showToast('请先从素材确认区选择视频素材');
   const type = state.videoApiType || 'openai'; const external = $('#videoExternalImage').value.trim();
-  if (['kyyReactApi','openai'].includes(type) && $('#videoFrameMode').value === 'reference' && records.length > 9) return showToast('最多选择 9 张参考图片');
+  if (records.length > 9) return showToast('最多选择 9 张参考图片');
   const params = { duration:Number($('#videoDuration').value), resolution:$('#videoResolution').value, ratio:$('#videoRatio').value };
   let body = { kind:'video', prompt, params, inputImageUrl:external || null };
   if (['kyyReactApi','openai'].includes(type)) {
     if ($('#videoFrameMode').value === 'frames') { if (records.length > 2 || !records.length) return showToast('首尾帧模式请选择 1 或 2 张图片'); body.videoMedia = external ? {} : { firstImageId:records[0].id, lastImageId:records[1]?.id || '' }; if(external){body.params.firstImage=external;body.inputImageUrl=null;} }
     else body.videoMedia = { referenceImageIds:external ? [] : records.map(item => item.id), referenceVideoIds:[], referenceAudioIds:[] };
-  } else { if (records.length > 1) return showToast('当前接口只支持一张参考图片'); body.inputImageId = external ? null : records[0].id; }
+  } else if (!external) {
+    if (records.length === 1) body.inputImageId = records[0].id;
+    else body.videoMedia = { referenceImageIds:records.map(item => item.id) };
+  }
   submittingVideo = true; $('#generateVideoButton').disabled = true; $('#generateVideoButton').textContent = '正在提交…'; $('#videoError').hidden = true;
   try { const shot = await createShot('video', prompt); const task = await post('/api/tasks', { ...body, shotId:shot.id }); watchedVideoTaskIds.add(task.id); state.shots.unshift(shot); state.tasks.unshift(task); await refresh(); showToast('视频任务已提交，结果会出现在下方'); }
   catch (error) { $('#videoError').textContent = error.message; $('#videoError').hidden = false; } finally { submittingVideo = false; renderVideo(); $('#generateVideoButton').textContent = '▷ 提交视频任务'; }
