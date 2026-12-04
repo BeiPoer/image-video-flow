@@ -103,11 +103,75 @@
 
 .agent-message-user {
   margin-left: 30px;
+}
+
+.agent-message-bubble {
   padding: 11px 14px;
   background: var(--accent-soft);
   border: 1px solid rgba(79, 70, 229, 0.14);
   color: var(--ink);
   border-radius: 14px 14px 4px 14px;
+}
+
+.agent-message-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.agent-message-user .agent-message-actions {
+  justify-content: flex-end;
+}
+
+.agent-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 0.16s var(--ease), background-color 0.16s var(--ease), color 0.16s var(--ease);
+}
+
+.agent-message:hover .agent-copy-btn,
+.agent-copy-btn:focus-visible {
+  opacity: 1;
+}
+
+.agent-copy-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.agent-copy-btn[data-copied="true"],
+.agent-ref-copy[data-copied="true"] {
+  opacity: 1;
+  color: var(--emerald);
+  background: var(--emerald-soft);
+}
+
+.agent-copied-icon,
+.agent-copied-label {
+  display: none;
+}
+
+[data-copied="true"] .agent-copy-icon,
+[data-copied="true"] .agent-copy-label {
+  display: none;
+}
+
+[data-copied="true"] .agent-copied-icon,
+[data-copied="true"] .agent-copied-label {
+  display: inline-flex;
 }
 
 .agent-message-text,
@@ -212,6 +276,66 @@
 
 .agent-ref-list {
   margin: 8px 0;
+}
+
+.agent-ref-item {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+}
+
+.agent-ref-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 6;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  box-shadow: var(--shadow-md, 0 8px 20px rgba(15, 23, 42, 0.12));
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 0.16s var(--ease), transform 0.16s var(--ease);
+}
+
+.agent-ref-popover::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 8px;
+}
+
+.agent-ref-item:hover .agent-ref-popover,
+.agent-ref-item:focus-within .agent-ref-popover {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.agent-ref-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 0.16s var(--ease), color 0.16s var(--ease);
+}
+
+.agent-ref-copy:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .agent-ref {

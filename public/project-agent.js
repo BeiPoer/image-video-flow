@@ -9,6 +9,34 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
 const skillNames = { image: '生图方案', video: '视频方案', variations: '多图创意方案' };
 const planStates = { pending: '待确认', submitted: '已提交', cancelled: '已取消', superseded: '已有新版' };
 const jobStates = { queued: '排队中', running: '生成中', completed: '已完成', failed: '失败', unknown: '待核实' };
+const copyIcons =
+  '<svg class="agent-copy-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect>' +
+  '<path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2"></path></svg>' +
+  '<svg class="agent-copied-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M3.5 8.5 6.5 11.5 12.5 4.5"></path></svg>';
+
+async function copyText(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* Fall back to execCommand when clipboard API is unavailable or blocked. */ }
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  area.style.pointerEvents = 'none';
+  document.body.appendChild(area);
+  area.select();
+  try {
+    return Boolean(document.execCommand?.('copy'));
+  } finally {
+    area.remove();
+  }
+}
 
 export function bindProjectAgent({ $, request, state, currentProject, assetsForProject, locate, onGeneration, flushMaterials, sourceUrl }) {
   const panel = $('#projectAgent'), toggle = $('#agentToggle'), timeline = $('#agentTimeline');
@@ -18,11 +46,17 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
   const reply = $('#agentReply'), replyText = $('#agentReplyText');
   let isOpen = window.matchMedia('(min-width: 1021px)').matches;
   let projectId, activeEditor, matches = [], range, selected = 0;
-  const projects = new Map(), drafts = new Map(), pending = new Set(), streams = new Map();
+  const projects = new Map(), drafts = new Map(), pending = new Set(), streams = new Map(), copiedTimers = new WeakMap();
   const data = () => projects.get(projectId);
   const api = project => '/api/projects/' + encodeURIComponent(project) + '/agent';
   const post = (path, value) => request(path, { method: 'POST', body: JSON.stringify(value) });
   const sameProject = target => target === projectId;
+
+  function markCopied(button) {
+    clearTimeout(copiedTimers.get(button));
+    button.dataset.copied = 'true';
+    copiedTimers.set(button, setTimeout(() => { delete button.dataset.copied; }, 1600));
+  }
 
   function showFeedback(message = '') {
     feedback.hidden = !message;
@@ -64,8 +98,26 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
 
   function currentAssets() {
     const current = new Map(assetsForProject().map(item => [item.id, item]));
-    return Object.values(data()?.assets || {}).map(item => current.get(item.id) || { ...item, available: false })
-      .concat([...current.values()].filter(item => !data()?.assets[item.id]));
+    return Object.values(data()?.assets || {}).map(item => {
+      const live = current.get(item.id);
+      return live ? { ...item, ...live, prompt: live.prompt || item.prompt || '' } : { ...item, available: false };
+    }).concat([...current.values()].filter(item => !data()?.assets[item.id]));
+  }
+
+  function promptForMedia(id) {
+    const assetPrompt = currentAssets().find(item => item.id === id)?.prompt;
+    if (assetPrompt) return assetPrompt.trim();
+    const result = state.results?.find(item => item.id === id);
+    if (result) {
+      const taskPrompt = result.taskId ? state.tasks?.find(task => task.id === result.taskId)?.prompt : '';
+      const combined = String(taskPrompt || result.prompt || '').trim();
+      if (combined) return combined;
+    }
+    for (const plan of data()?.plans || []) {
+      const taskIndex = (plan.taskIds || []).findIndex(taskId => jobFor(taskId)?.resultIds?.includes(id));
+      if (taskIndex >= 0 && plan.prompts?.[taskIndex]) return String(plan.prompts[taskIndex]).trim();
+    }
+    return '';
   }
 
   function refList(refs) {
@@ -75,8 +127,14 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
       const item = byId.get(ref.id);
       const valid = item?.available;
       const preview = valid && item.thumbnail ? '<img loading="lazy" alt="" src="' + escape(item.thumbnail) + '">' : '';
-      return '<button class="agent-ref" type="button" data-agent-media="' + escape(ref.id) + '" ' + (valid ? '' : 'disabled') + ' title="' + escape(ref.name || item?.name) + '">' +
+      const prompt = String(item?.prompt || ref.prompt || '').trim();
+      const button = '<button class="agent-ref" type="button" data-agent-media="' + escape(ref.id) + '" ' + (valid ? '' : 'disabled') + ' title="' + escape(ref.name || item?.name) + '">' +
         preview + escape(ref.label) + (ref.use ? ' · ' + escape(ref.use) : '') + (valid ? '' : ' · 已失效') + '</button>';
+      if (!preview || !prompt) return button;
+      return '<span class="agent-ref-item">' + button +
+        '<span class="agent-ref-popover"><button class="agent-ref-copy" type="button" data-agent-copy-prompt="' + escape(ref.id) +
+        '" aria-label="复制' + escape(ref.label) + '的提示词">' + copyIcons +
+        '<span class="agent-copy-label">复制提示词</span><span class="agent-copied-label">已复制</span></button></span></span>';
     }).join('') + '</div>';
   }
 
@@ -114,7 +172,7 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
     const prompts = plan.prompts.map((prompt, index) => {
       const job = jobs[index];
       const results = (job?.resultIds || []).map(id => state.results.find(item => item.id === id)).filter(Boolean);
-      const refs = results.map(item => ({ id: item.id, label: (item.kind === 'image' ? '图' : '视频') + item.mediaNumber, name: item.name }));
+      const refs = results.map(item => ({ id: item.id, label: (item.kind === 'image' ? '图' : '视频') + item.mediaNumber, name: item.name, prompt: item.prompt || prompt }));
       const videos = results.filter(item => item.kind === 'video' && !item.deletedAt && item.mime !== 'image/svg+xml' && sourceUrl(item.dataUrl))
         .map(item => '<video controls playsinline preload="none" src="' + escape(sourceUrl(item.dataUrl)) + '" aria-label="预览视频' + escape(item.mediaNumber) + '"></video>').join('');
       return '<details data-agent-detail="' + escape(plan.id) + ':' + index + '"' + (plan.prompts.length === 1 ? ' open' : '') +
@@ -147,8 +205,13 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
         const plan = plans.get(message.planId);
         return plan ? planCard(plan) : '';
       }
-      return '<article class="agent-message' + (message.role === 'user' ? ' agent-message-user' : '') +
-        '"><p class="agent-message-text">' + escape(message.text) + '</p>' + refList(message.references) + '</article>';
+      const body = '<p class="agent-message-text">' + escape(message.text) + '</p>' + refList(message.references);
+      const copyAction = message.text
+        ? '<div class="agent-message-actions"><button class="agent-copy-btn" type="button" data-agent-copy-message="' + escape(message.id) +
+          '" aria-label="复制消息内容" title="复制">' + copyIcons + '<span class="agent-copied-label">已复制</span></button></div>'
+        : '';
+      return '<article class="agent-message' + (message.role === 'user' ? ' agent-message-user' : '') + '">' +
+        (message.role === 'user' ? '<div class="agent-message-bubble">' + body + '</div>' : body) + copyAction + '</article>';
     }).join('');
     for (const plan of view?.plans || []) {
       if (plan.status === 'pending' && !displayed.has(plan.id)) html += planCard(plan);
@@ -379,6 +442,22 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
     }
   });
   timeline.addEventListener('click', async event => {
+    const copyMessage = event.target.closest('[data-agent-copy-message]');
+    if (copyMessage) {
+      const message = data()?.messages.find(item => item.id === copyMessage.dataset.agentCopyMessage);
+      if (!message?.text) return;
+      if (await copyText(message.text)) markCopied(copyMessage);
+      else showFeedback('复制失败，请手动选择复制。');
+      return;
+    }
+    const copyPrompt = event.target.closest('[data-agent-copy-prompt]');
+    if (copyPrompt) {
+      const prompt = promptForMedia(copyPrompt.dataset.agentCopyPrompt);
+      if (!prompt) return showFeedback('该图片暂无可复制的提示词。');
+      if (await copyText(prompt)) markCopied(copyPrompt);
+      else showFeedback('复制失败，请手动选择复制。');
+      return;
+    }
     const mediaButton = event.target.closest('[data-agent-media]');
     if (mediaButton) return locate(mediaButton.dataset.agentMedia);
     const button = event.target.closest('[data-agent-action]');

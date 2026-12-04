@@ -313,9 +313,14 @@ function view(conversation, records, settings, before, state, project) {
         canvasAdditions(plan, project).some(id => !plan.addToConfirmed.includes(id)),
       canRetry: plan.status === 'submitted' && retryEntries(plan, conversation, state).length > 0,
     }));
-  const projectAssets = Object.fromEntries(records.map(record => [record.id, {
-    ...asRef(record), available: !mediaExpired(record), thumbnail: '/api/thumbnails/' + encodeURIComponent(record.id),
-  }]));
+  const tasksById = new Map(state.tasks.map(task => [task.id, task]));
+  const projectAssets = Object.fromEntries(records.map(record => {
+    const prompt = (tasksById.get(record.taskId)?.prompt || record.prompt || '').trim();
+    return [record.id, {
+      ...asRef(record), available: !mediaExpired(record), thumbnail: '/api/thumbnails/' + encodeURIComponent(record.id),
+      ...(prompt ? { prompt } : {}),
+    }];
+  }));
   const taskIds = new Set(plans.flatMap(plan => plan.taskIds || []));
   return {
     messages, plans, assets: projectAssets, more: start > 0,

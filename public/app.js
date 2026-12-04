@@ -761,10 +761,12 @@ window.addEventListener('drop',event=>{
 });
 function agentAssets() {
   const shots = new Set(state.shots.filter(shot => shot.projectId === projectId).map(shot => shot.id));
+  const tasksById = new Map(state.tasks.map(task => [task.id, task]));
   return [...state.assets.filter(item => item.projectId === projectId), ...state.results.filter(item => shots.has(item.shotId))]
     .filter(numberedLabel)
     .map(item => ({
       id: item.id, label: numberedLabel(item), kind: item.kind, name: item.name,
+      prompt: (tasksById.get(item.taskId)?.prompt || item.prompt || '').trim(),
       thumbnail: item.thumbnailUrl, available: !item.deletedAt && Boolean(item.dataUrl),
     }));
 }

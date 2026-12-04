@@ -7,6 +7,7 @@ import { defaults } from '../model-settings.js';
 import { formatPrice } from '../public/generation-config.js';
 import { migrateMediaNumbers, numberMedia, providerPrompt } from '../project-media.js';
 import { responseLines } from '../public/response-lines.js';
+import { bindProjectAgent } from '../public/project-agent.js';
 
 test('fixed numbering survives ordering, expiry, and later additions', () => {
   const project = { id: 'p' };
@@ -190,6 +191,97 @@ test('ordinary replies arrive before completion, while plans arrive only after t
   for await (const line of responseLines((await post('兼容完整回复')).body, 500000)) compatible.push(JSON.parse(line));
   assert.deepEqual(compatible.map(event => event.type), ['done']);
   assert.equal(compatible[0].view.messages.at(-1).text, '完整回复');
+});
+
+test('agent view exposes result prompts and panel copies messages and thumbnail prompts', async t => {
+  const createdAt = new Date().toISOString();
+  const state = {
+    projects: [{ id: 'p' }],
+    shots: [{ id: 's1', projectId: 'p' }],
+    tasks: [{ id: 't1', kind: 'image', prompt: '电影级暖光咖啡杯特写', status: 'completed', resultIds: ['res-1'] }],
+    assets: [{ id: 'asset-1', projectId: 'p', kind: 'image', mediaNumber: 1, name: '原图.png', dataUrl: 'present', createdAt }],
+    results: [{ id: 'res-1', shotId: 's1', taskId: 't1', kind: 'image', mediaNumber: 2, name: '结果图', dataUrl: 'present', prompt: '旧提示词', createdAt }],
+  };
+  const handle = createProjectAgent({
+    jsonBody: async req => req.body,
+    send: (res, status, value) => Object.assign(res, { status, value }),
+    saveState: async () => {},
+    currentSettings: () => ({ ...defaults }),
+    buildTask: () => ({}),
+    startTask: () => {},
+  });
+  const res = {}, url = new URL('http://local/api/projects/p/agent');
+  await handle({ method: 'GET', headers: {} }, res, url.pathname, url, state);
+  assert.equal(res.value.assets['res-1'].prompt, '电影级暖光咖啡杯特写');
+  assert.equal(res.value.assets['asset-1'].prompt, undefined);
+
+  const elements = new Map();
+  const stub = id => {
+    if (!elements.has(id)) {
+      const listeners = new Map();
+      elements.set(id, {
+        id, hidden: false, disabled: false, value: '', textContent: '', innerHTML: '', scrollTop: 0, scrollHeight: 0, clientHeight: 0,
+        dataset: {}, style: {},
+        setAttribute() {}, removeAttribute() {}, focus() {}, querySelector() { return null; }, querySelectorAll() { return []; },
+        addEventListener(type, fn) { listeners.set(type, fn); },
+        async click(target) { await listeners.get('click')?.({ target }); },
+      });
+    }
+    return elements.get(id);
+  };
+  const prevWindow = globalThis.window, prevNavigator = globalThis.navigator;
+  const copied = [];
+  globalThis.window = { matchMedia: () => ({ matches: true }) };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { clipboard: { writeText: async text => { copied.push(text); } } },
+  });
+  t.after(() => {
+    globalThis.window = prevWindow;
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNavigator });
+  });
+
+  const located = [];
+  const panel = bindProjectAgent({
+    $: selector => stub(selector.replace(/^#/, '')),
+    request: async () => ({
+      configured: true, model: 'mock', more: false, plans: [], tasks: [],
+      assets: res.value.assets,
+      messages: [
+        { id: 'm1', role: 'user', text: '看看 @图1 和 @图2', references: [{ id: 'asset-1', label: '图1' }, { id: 'res-1', label: '图2' }] },
+        { id: 'm2', role: 'assistant', text: '图2 的光影氛围很贴合需求。' },
+      ],
+    }),
+    state,
+    currentProject: () => ({ id: 'p' }),
+    assetsForProject: () => [
+      { id: 'asset-1', label: '图1', kind: 'image', name: '原图.png', prompt: '', thumbnail: '/api/thumbnails/asset-1', available: true },
+      { id: 'res-1', label: '图2', kind: 'image', name: '结果图', prompt: '电影级暖光咖啡杯特写', thumbnail: '/api/thumbnails/res-1', available: true },
+    ],
+    locate: id => located.push(id),
+    onGeneration: async () => {},
+    flushMaterials: async () => {},
+    sourceUrl: value => value,
+  });
+  panel.render();
+  await new Promise(resolve => setImmediate(resolve));
+
+  const html = stub('agentMessages').innerHTML;
+  assert.match(html, /data-agent-copy-message="m1"/);
+  assert.match(html, /data-agent-copy-message="m2"/);
+  assert.match(html, /data-agent-copy-prompt="res-1"/);
+  assert.doesNotMatch(html, /data-agent-copy-prompt="asset-1"/);
+
+  const msgButton = { dataset: { agentCopyMessage: 'm2' }, closest: selector => selector === '[data-agent-copy-message]' ? msgButton : null };
+  await stub('agentTimeline').click(msgButton);
+  assert.deepEqual(copied, ['图2 的光影氛围很贴合需求。']);
+  assert.equal(msgButton.dataset.copied, 'true');
+
+  const promptButton = { dataset: { agentCopyPrompt: 'res-1' }, closest: selector => selector === '[data-agent-copy-prompt]' ? promptButton : null };
+  await stub('agentTimeline').click(promptButton);
+  assert.deepEqual(copied, ['图2 的光影氛围很贴合需求。', '电影级暖光咖啡杯特写']);
+  assert.equal(promptButton.dataset.copied, 'true');
+  assert.deepEqual(located, []);
 });
 
 async function listen(server) {
