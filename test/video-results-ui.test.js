@@ -59,5 +59,11 @@ test('old video failures stay in history, current failures are separate dated al
   vm.runInContext("projectId='p2';renderVideoResults()",context);
   assert.equal(node('videoTaskAlerts').hidden,true,'alerts must not spill into other projects');
   vm.runInContext("projectId='p1';watchedVideoTaskIds.clear();renderVideoResults()",context);
-  assert.equal(node('videoTaskAlerts').hidden,true,'reopening treats completed failures as history');
+  assert.equal(node('videoTaskAlerts').hidden,false,'verifiable unknown video tasks remain visible across reloads and devices');
+  assert.match(node('videoTaskAlerts').innerHTML,/查询超时/);
+  assert.match(node('videoTaskAlerts').innerHTML,/data-verify-task="queue"/);
+  assert.doesNotMatch(node('videoTaskAlerts').innerHTML,/立即失败|当前错误|旧待核实/);
+  Object.assign(data.tasks.find(t=>t.id==='queue'),{status:'completed'});
+  await vm.runInContext('refresh()',context);
+  assert.equal(node('videoTaskAlerts').hidden,true,'reopening treats completed failures as history once unknown tasks resolve');
 });

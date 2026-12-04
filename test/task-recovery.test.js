@@ -64,3 +64,35 @@ test('persistent state write failures leave the application responsive and expos
   await rmdir(blocker);
   await api('/api/projects', { name: 'server still works' });
 });
+
+test('manual verify endpoint checks upstream once and syncs completed unknown video without duplicates', async t => {
+  const createdAt = new Date().toISOString();
+  const initial = {
+    projects: [{ id: 'p' }],
+    shots: [{ id: 's', projectId: 'p', selectedImageId: null }],
+    assets: [],
+    results: [],
+    tasks: [
+      { id: 'task-verify-ok', kind: 'video', status: 'unknown', shotId: 's', createdAt, prompt: 'manual verify', params: {}, videoApiType: 'volcengine', remoteTaskId: 'mock-video' },
+      { id: 'task-no-remote', kind: 'video', status: 'unknown', shotId: 's', createdAt, prompt: 'no id', params: {}, videoApiType: 'volcengine' },
+    ],
+  };
+  const app = await startWorkflowServer(initial); t.after(app.stop);
+  // Wait for startup recovery to settle first, then test an unknown task added/checked via verify endpoint.
+  for (let i = 0; i < 100; i++) {
+    const snap = await (await app.fetch(app.base + '/api/bootstrap')).json();
+    if (snap.tasks.find(item => item.id === 'task-verify-ok')?.status === 'completed') break;
+    await delay(20);
+  }
+  const alreadyDone = await app.fetch(app.base + '/api/tasks/task-verify-ok/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(alreadyDone.status, 200);
+  const donePayload = await alreadyDone.json();
+  assert.equal(donePayload.outcome, 'completed');
+  assert.equal(donePayload.task.status, 'completed');
+
+  const noRemote = await app.fetch(app.base + '/api/tasks/task-no-remote/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(noRemote.status, 400);
+
+  const snap = await (await app.fetch(app.base + '/api/bootstrap')).json();
+  assert.equal(snap.results.filter(item => item.taskId === 'task-verify-ok').length, 1, 'verify must not duplicate results');
+});

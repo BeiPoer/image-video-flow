@@ -116,7 +116,7 @@ test('page settings feed both providers live, protect keys and retain in-flight 
   async function launch() {
     child = spawn(process.execPath, ['server.js'], {
       cwd: new URL('..', import.meta.url),
-      env: { ...process.env, APP_ACCESS_PASSWORD:testPassword, APP_COOKIE_SECURE:'false', AI_FLOW_PORT: '0', AI_FLOW_DATA_DIR: dir, OPENAI_API_KEY: '', SEEDANCE_API_KEY: '', OPENAI_BASE_URL: 'https://api.openai.com/v1', OPENAI_IMAGE_MODEL: 'gpt-image-2', SEEDANCE_BASE_URL: 'https://ark.cn-beijing.volces.com/api/v3', SEEDANCE_MODEL: 'seedance-env', VIDEO_API_TYPE: 'volcengine' },
+      env: { ...process.env, APP_ACCESS_PASSWORD:testPassword, APP_COOKIE_SECURE:'false', AI_FLOW_PORT: '0', AI_FLOW_DATA_DIR: dir, AI_FLOW_VIDEO_POLL_INTERVAL_MS: '50', OPENAI_API_KEY: '', SEEDANCE_API_KEY: '', OPENAI_BASE_URL: 'https://api.openai.com/v1', OPENAI_IMAGE_MODEL: 'gpt-image-2', SEEDANCE_BASE_URL: 'https://ark.cn-beijing.volces.com/api/v3', SEEDANCE_MODEL: 'seedance-env', VIDEO_API_TYPE: 'volcengine' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const endpoint = await new Promise((resolve, reject) => {

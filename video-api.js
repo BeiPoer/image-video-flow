@@ -2,6 +2,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import * as generationConfig from './public/generation-config.js';
 
 export const videoApiTypes = ['volcengine', 'openai', 'kyyReactApi'];
+export const VIDEO_POLL_MAX_MS = 30 * 60 * 1000;
+export function videoPollDelayMs(elapsedMs) {
+  if (elapsedMs < 2 * 60 * 1000) return 30 * 1000;
+  if (elapsedMs < 8 * 60 * 1000) return 5 * 1000;
+  return 60 * 1000;
+}
 function invalid(message) { throw Object.assign(new Error(message), { status: 400 }); }
 function message(payload, fallback) {
   return typeof payload?.error === 'string' ? payload.error : payload?.error?.message || payload?.errorMessage || payload?.message || payload?.msg || fallback;
@@ -103,22 +109,23 @@ export function videoRequest(prompt, image, params = {}, config) {
   return { type, path: '/contents/generations/tasks', body: { model: body.model, content, ratio, resolution, duration, generate_audio: generateAudio } };
 }
 
-// Concrete adapters share only HTTP/polling. No provider plugin framework is needed for three protocols.
-export async function generateVideo(prompt, image, params, config, onUpdate = async () => {}, options = {}) {
-  const resuming = options.remoteTaskId !== undefined;
-  const type = config.VIDEO_API_TYPE || 'openai';
-  if (!videoApiTypes.includes(type)) invalid('不支持的视频接口类型');
-  if (resuming && (typeof options.remoteTaskId !== 'string' || !options.remoteTaskId || options.remoteTaskId.length > 300)) invalid('无效的上游任务 ID');
-  const { path, body } = resuming
-    ? { path: { volcengine: '/contents/generations/tasks', openai: '/videos', kyyReactApi: '/v2/model-center/tasks' }[type] }
-    : videoRequest(prompt, image, params, config);
-  const base = config.SEEDANCE_BASE_URL.replace(/\/+$/, '');
-  const authorization = `Bearer ${config.SEEDANCE_API_KEY}`;
-  const fetcher = options.fetch || fetch;
-  const wait = options.sleep || sleep;
-  const interval = options.pollInterval ?? (type === 'openai' ? 10000 : 5000);
-  const maxPolls = options.maxPolls ?? 120;
-  async function json(pathname, value) {
+function videoTaskPath(type) {
+  return { volcengine: '/contents/generations/tasks', openai: '/videos', kyyReactApi: '/v2/model-center/tasks' }[type];
+}
+async function resolveVideoResult(job, remoteId, type, { fetcher, base, jobPath, authorization }) {
+  const url = type === 'volcengine' ? job.content?.video_url || job.content?.video?.url : job.video_url || job.result_url || job.url;
+  if (url) return { url: mediaUrl(url), remoteId, type };
+  if (type !== 'openai') throw new Error('视频任务已完成，但接口没有返回视频地址');
+  let response;
+  try { response = await fetcher(base + jobPath + '/content', { headers: { authorization }, signal: AbortSignal.timeout(120000), redirect: 'error' }); }
+  catch (err) { throw Object.assign(networkError(err, '下载已生成的视频'), { uncertain: true }); }
+  if (!response.ok) throw new Error(`视频已生成，但下载失败（HTTP ${response.status}）；上游任务 ID 已保留`);
+  const mime = response.headers.get('content-type')?.split(';')[0];
+  if (mime && !['video/mp4', 'application/octet-stream'].includes(mime)) throw new Error('视频下载接口未返回 MP4 内容，请检查接口类型');
+  return { response, remoteId, type };
+}
+function createVideoJsonClient(base, authorization, fetcher) {
+  return async function json(pathname, value) {
     let response;
     try { response = await fetcher(base + pathname, {
       method: value === undefined ? 'GET' : 'POST',
@@ -130,7 +137,57 @@ export async function generateVideo(prompt, image, params, config, onUpdate = as
     try { payload = await response.json(); } catch { throw new Error(`视频接口返回非 JSON 内容（HTTP ${response.status}），请检查 Base URL 和接口类型`); }
     if (!response.ok) throw Object.assign(new Error(message(payload, `视频接口请求失败（HTTP ${response.status}）`)), { httpStatus: response.status });
     return payload;
+  };
+}
+
+export async function checkVideoTaskOnce(remoteTaskId, config, options = {}) {
+  const type = config.VIDEO_API_TYPE || 'openai';
+  if (!videoApiTypes.includes(type)) invalid('不支持的视频接口类型');
+  if (typeof remoteTaskId !== 'string' || !remoteTaskId || remoteTaskId.length > 300) invalid('无效的上游任务 ID');
+  const base = config.SEEDANCE_BASE_URL.replace(/\/+$/, '');
+  const authorization = `Bearer ${config.SEEDANCE_API_KEY}`;
+  const fetcher = options.fetch || fetch;
+  const json = createVideoJsonClient(base, authorization, fetcher);
+  const jobPath = `${videoTaskPath(type)}/${encodeURIComponent(remoteTaskId)}`;
+  let job;
+  try { job = await json(jobPath); }
+  catch (err) { err.uncertain = true; throw err; }
+  const done = type === 'volcengine' ? 'succeeded' : 'completed';
+  const progress = Number.isFinite(job.progress) ? Math.max(0, Math.min(100, job.progress)) : undefined;
+  const upstreamStatus = job.status || 'queued';
+  if (job.status === done) {
+    const resolved = await resolveVideoResult(job, remoteTaskId, type, { fetcher, base, jobPath, authorization });
+    return { state: 'completed', ...resolved, upstreamStatus, ...(progress !== undefined ? { progress } : {}) };
   }
+  if (['failed', 'cancelled', 'canceled', 'expired'].includes(job.status)) {
+    return { state: 'failed', error: message(job, `视频任务已结束：${job.status}`), upstreamStatus, remoteId: remoteTaskId, type };
+  }
+  if (job.status && !['queued', 'pending', 'processing', 'running', 'in_progress'].includes(job.status)) {
+    throw Object.assign(new Error(`无法识别的视频任务状态：${job.status}`), { uncertain: true });
+  }
+  return { state: 'pending', upstreamStatus, ...(progress !== undefined ? { progress } : {}), remoteId: remoteTaskId, type };
+}
+
+// Concrete adapters share only HTTP/polling. No provider plugin framework is needed for three protocols.
+export async function generateVideo(prompt, image, params, config, onUpdate = async () => {}, options = {}) {
+  const resuming = options.remoteTaskId !== undefined;
+  const type = config.VIDEO_API_TYPE || 'openai';
+  if (!videoApiTypes.includes(type)) invalid('不支持的视频接口类型');
+  if (resuming && (typeof options.remoteTaskId !== 'string' || !options.remoteTaskId || options.remoteTaskId.length > 300)) invalid('无效的上游任务 ID');
+  const { path, body } = resuming
+    ? { path: videoTaskPath(type) }
+    : videoRequest(prompt, image, params, config);
+  const base = config.SEEDANCE_BASE_URL.replace(/\/+$/, '');
+  const authorization = `Bearer ${config.SEEDANCE_API_KEY}`;
+  const fetcher = options.fetch || fetch;
+  const wait = options.sleep || sleep;
+  const nowMs = options.now || Date.now;
+  const customInterval = options.pollInterval !== undefined;
+  const customMaxPolls = options.maxPolls !== undefined;
+  const assetInterval = customInterval ? options.pollInterval : 5000;
+  const assetMaxPolls = customMaxPolls ? options.maxPolls : 120;
+  const maxPollMs = options.maxPollMs ?? VIDEO_POLL_MAX_MS;
+  const json = createVideoJsonClient(base, authorization, fetcher);
 
   if (type === 'kyyReactApi' && !resuming) {
     const family = config.SEEDANCE_MODEL.includes('_fast_') ? 'sd_fast' : config.SEEDANCE_MODEL.includes('_mini_') ? 'sd_mini' : 'sd';
@@ -145,8 +202,8 @@ export async function generateVideo(prompt, image, params, config, onUpdate = as
         await onUpdate({remoteAssetId:assetId,upstreamStatus:`asset_${asset.status}`});
         if(['FAILED','DELETED'].includes(asset.status))throw new Error(message(asset,'参考素材审核失败'));
         if(!['NONE','UPLOADING','PROCESSING','EXPIRED'].includes(asset.status))throw new Error(`未知素材状态：${asset.status}`);
-        if(attempt>=maxPolls)throw new Error('素材尚未审核完成，请稍后重试；已保留素材 ID');
-        await wait(interval); asset=kyyAsset(await json('/asset/seedance2/assetDetail',{assetId}));
+        if(attempt>=assetMaxPolls)throw new Error('素材尚未审核完成，请稍后重试；已保留素材 ID');
+        await wait(assetInterval); asset=kyyAsset(await json('/asset/seedance2/assetDetail',{assetId}));
       }
       await onUpdate({remoteAssetId:assetId,upstreamStatus:'asset_ACTIVE'});
       return `assetId://${assetId}`;
@@ -167,29 +224,31 @@ export async function generateVideo(prompt, image, params, config, onUpdate = as
   if (typeof remoteId !== 'string' || !remoteId || remoteId.length > 300) throw Object.assign(new Error('提交后未返回有效任务 ID，请核实上游记录，避免重复计费'), { uncertain: true });
   const jobPath = `${path}/${encodeURIComponent(remoteId)}`;
   const done = type === 'volcengine' ? 'succeeded' : 'completed';
+  const pollStart = nowMs();
   let networkFailures = 0;
   for (let attempt = 0; ; attempt++) {
+    if (options.shouldStop?.()) return { alreadyCompleted: true, remoteId, type };
     await onUpdate({ remoteTaskId: remoteId, upstreamStatus: job.status || 'queued', ...(Number.isFinite(job.progress) ? { progress: Math.max(0, Math.min(100, job.progress)) } : {}) });
     if (job.status === done) break;
     if (['failed', 'cancelled', 'canceled', 'expired'].includes(job.status)) throw new Error(message(job, `视频任务已结束：${job.status}`));
     if (job.status && !['queued', 'pending', 'processing', 'running', 'in_progress'].includes(job.status)) throw Object.assign(new Error(`无法识别的视频任务状态：${job.status}`), { uncertain: true });
-    if (attempt >= maxPolls) throw Object.assign(new Error('视频仍未完成，已保留上游任务 ID，请核实状态后再决定是否重做'), { uncertain: true });
-    await wait(interval);
+    const elapsed = nowMs() - pollStart;
+    if (customMaxPolls ? attempt >= options.maxPolls : elapsed >= maxPollMs) {
+      throw Object.assign(new Error('视频已轮询 30 分钟仍未完成，已停止自动轮询并保留上游任务 ID，可点击“核实状态”手动查询'), { uncertain: true });
+    }
+    const delayMs = customInterval ? options.pollInterval : Math.min(videoPollDelayMs(elapsed), Math.max(0, maxPollMs - elapsed));
+    if (!customInterval && !customMaxPolls && delayMs <= 0) {
+      throw Object.assign(new Error('视频已轮询 30 分钟仍未完成，已停止自动轮询并保留上游任务 ID，可点击“核实状态”手动查询'), { uncertain: true });
+    }
+    await wait(delayMs);
+    if (options.shouldStop?.()) return { alreadyCompleted: true, remoteId, type };
     try { job = await json(jobPath); networkFailures = 0; }
     catch (err) {
-      if (err.networkError && ++networkFailures <= 3 && attempt < maxPolls) continue;
-      if ([429, 500, 502, 503, 504].includes(err.httpStatus) && attempt < maxPolls) continue;
+      const withinLimit = customMaxPolls ? attempt < options.maxPolls : (nowMs() - pollStart) < maxPollMs;
+      if (err.networkError && ++networkFailures <= 3 && withinLimit) continue;
+      if ([429, 500, 502, 503, 504].includes(err.httpStatus) && withinLimit) continue;
       err.uncertain = true; throw err;
     }
   }
-  const url = type === 'volcengine' ? job.content?.video_url || job.content?.video?.url : job.video_url || job.result_url || job.url;
-  if (url) return { url: mediaUrl(url), remoteId, type };
-  if (type !== 'openai') throw new Error('视频任务已完成，但接口没有返回视频地址');
-  let response;
-  try { response = await fetcher(base + jobPath + '/content', { headers: { authorization }, signal: AbortSignal.timeout(120000), redirect: 'error' }); }
-  catch (err) { throw Object.assign(networkError(err, '下载已生成的视频'), { uncertain: true }); }
-  if (!response.ok) throw new Error(`视频已生成，但下载失败（HTTP ${response.status}）；上游任务 ID 已保留`);
-  const mime = response.headers.get('content-type')?.split(';')[0];
-  if (mime && !['video/mp4', 'application/octet-stream'].includes(mime)) throw new Error('视频下载接口未返回 MP4 内容，请检查接口类型');
-  return { response, remoteId, type };
+  return resolveVideoResult(job, remoteId, type, { fetcher, base, jobPath, authorization });
 }

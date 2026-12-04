@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateVideo, videoRequest } from '../video-api.js';
+import { checkVideoTaskOnce, generateVideo, VIDEO_POLL_MAX_MS, videoPollDelayMs, videoRequest } from '../video-api.js';
 import { defaults, validateSettings } from '../model-settings.js';
 const config = { ...defaults, VIDEO_API_TYPE: 'volcengine', SEEDANCE_BASE_URL: 'https://provider.example/root/', SEEDANCE_API_KEY: 'video-mock-secret' };
 const png = 'data:image/png;base64,aW1hZ2U=';
@@ -274,4 +274,60 @@ test('upstream failure stops polling; timeout preserves uncertainty without resu
   ]);
   await assert.rejects(generateVideo('test', null, {}, { ...config, VIDEO_API_TYPE: 'openai' }, undefined, { ...pending.options, maxPolls: 1 }), { uncertain: true });
   assert.equal(pending.calls.filter(call => call.method === 'POST').length, 1);
+});
+
+test('staged video polling uses 30s (0-2m), 5s (2-8m), 60s (8-30m) and stops at 30m', async () => {
+  assert.equal(videoPollDelayMs(0), 30000);
+  assert.equal(videoPollDelayMs(119999), 30000);
+  assert.equal(videoPollDelayMs(120000), 5000);
+  assert.equal(videoPollDelayMs(479999), 5000);
+  assert.equal(videoPollDelayMs(480000), 60000);
+  assert.equal(VIDEO_POLL_MAX_MS, 30 * 60 * 1000);
+
+  let clock = 0;
+  const delays = [];
+  let postCount = 0;
+  let getCount = 0;
+  const fakeFetch = async (url, init) => {
+    if ((init.method || 'GET') === 'POST') {
+      postCount++;
+      return Response.json({ id: 'staged-id', status: 'queued' });
+    }
+    getCount++;
+    return Response.json({ status: 'running' });
+  };
+  await assert.rejects(
+    generateVideo('staged', null, {}, config, undefined, {
+      fetch: fakeFetch,
+      now: () => clock,
+      sleep: async ms => { delays.push(ms); clock += ms; },
+    }),
+    err => err.uncertain && /30 分钟/.test(err.message)
+  );
+  assert.equal(postCount, 1);
+  assert.equal(clock, VIDEO_POLL_MAX_MS);
+  assert.deepEqual(delays.slice(0, 4), [30000, 30000, 30000, 30000]);
+  assert.deepEqual(delays.slice(4, 76), Array(72).fill(5000));
+  assert.deepEqual(delays.slice(76), Array(22).fill(60000));
+  assert.equal(getCount, delays.length);
+});
+
+test('checkVideoTaskOnce queries upstream once without submitting a new job', async () => {
+  const pendingMock = mockCalls([{ path: '/contents/generations/tasks/vid-1', value: { status: 'running', progress: 65 } }]);
+  const pending = await checkVideoTaskOnce('vid-1', config, { fetch: pendingMock.options.fetch });
+  assert.equal(pending.state, 'pending');
+  assert.equal(pending.progress, 65);
+  assert.equal(pendingMock.calls.length, 1);
+
+  const doneMock = mockCalls([{ path: '/contents/generations/tasks/vid-2', value: { status: 'succeeded', content: { video_url: 'https://example.com/done.mp4' } } }]);
+  const done = await checkVideoTaskOnce('vid-2', config, { fetch: doneMock.options.fetch });
+  assert.equal(done.state, 'completed');
+  assert.equal(done.url, 'https://example.com/done.mp4');
+  assert.equal(doneMock.calls.length, 1);
+
+  const failMock = mockCalls([{ path: '/contents/generations/tasks/vid-3', value: { status: 'failed', error: { message: '内容审核未通过' } } }]);
+  const failed = await checkVideoTaskOnce('vid-3', config, { fetch: failMock.options.fetch });
+  assert.equal(failed.state, 'failed');
+  assert.match(failed.error, /内容审核未通过/);
+  assert.equal(failMock.calls.length, 1);
 });

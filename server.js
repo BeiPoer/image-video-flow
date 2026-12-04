@@ -12,7 +12,7 @@ import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { createSettingsStore, validateSettings } from './model-settings.js';
-import { generateVideo, videoRequest } from './video-api.js';
+import { checkVideoTaskOnce, generateVideo, videoRequest } from './video-api.js';
 import { createCosStore } from './cos-storage.js';
 import { createAccessControl } from './access-control.js';
 import { expireResources, mediaExpired, requireMedia, retentionMs } from './media-retention.js';
@@ -32,6 +32,7 @@ const access = await createAccessControl(dataDir);
 const modelSettings = await createSettingsStore(dataDir);
 const cosStorage = await createCosStore(dataDir);
 const settingsToken = crypto.randomBytes(32).toString('hex');
+const videoPollOverride = /^\d+$/.test(process.env.AI_FLOW_VIDEO_POLL_INTERVAL_MS || '') ? Number(process.env.AI_FLOW_VIDEO_POLL_INTERVAL_MS) : undefined;
 const port = Number(process.env.AI_FLOW_PORT || 4173);
 const kyyMimeTypes = new Set(['image/png','image/jpeg','image/webp','image/gif','image/bmp','image/tiff','image/heic','image/heif','video/mp4','video/quicktime','audio/wav','audio/mpeg']);
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.mp4': 'video/mp4' };
@@ -242,13 +243,16 @@ async function runTask(task, state, config = modelSettings.current()) {
       // Tasks queued before the sound option was introduced were submitted as silent.
       if (task.videoApiType === 'volcengine' && videoParams.generateAudio === undefined) videoParams = { ...videoParams, generateAudio: false };
       const video = await generateVideo(prompt, inputImageUrl, videoParams, config, async update => {
+        if (['completed', 'failed'].includes(task.status)) return;
         Object.assign(task, update); await saveState(state);
-      }, { remoteTaskId: task.remoteTaskId });
+      }, { remoteTaskId: task.remoteTaskId, ...(videoPollOverride !== undefined ? { pollInterval: videoPollOverride } : {}), shouldStop: () => ['completed', 'failed'].includes(task.status) || state.results.some(item => item.taskId === task.id) });
+      if (video.alreadyCompleted || ['completed', 'failed'].includes(task.status) || state.results.some(item => item.taskId === task.id)) return;
       if (video.response) { task.upstreamStatus = 'saving'; await saveState(state); }
       dataUrl = video.url || await storeVideo(video.response, task.id);
       provider = video.type;
     }
     await new Promise((resolve) => setTimeout(resolve, provider === 'local-demo' ? 650 : 0));
+    if (task.kind === 'video' && (['completed', 'failed'].includes(task.status) || state.results.some(item => item.taskId === task.id))) return;
     const results = (task.kind === 'image' ? imageUrls : [dataUrl]).map((url, index, urls) => ({ id: id('result'), shotId: task.shotId, taskId: task.id, kind: task.kind, status: 'completed', name: `${task.kind === 'image' ? '图片' : '视频'}结果 ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}${urls.length > 1 ? ` · ${index + 1}` : ''}`, dataUrl: url, provider, prompt: task.prompt, createdAt: now() }));
     const shot = state.shots.find(item => item.id === task.shotId);
     const project = state.projects.find(item => item.id === shot?.projectId);
@@ -256,9 +260,79 @@ async function runTask(task, state, config = modelSettings.current()) {
     state.results.push(...results); await saveState(state);
     if (task.kind === 'image' && provider !== 'local-demo') for (const result of results) await syncCloudMedia(result, state);
     if (task.kind === 'image' && shot && shot.selectedImageId === task.previousImageId) shot.selectedImageId = results[0].id;
-    task.status = 'completed'; task.provider = provider; task.resultIds = results.map(result => result.id); task.completedAt = now(); await saveState(state);
+    task.status = 'completed'; task.provider = provider; task.resultIds = results.map(result => result.id); task.completedAt = now(); delete task.error; await saveState(state);
     for (const result of results) void mediaPreviews.warm(result);
   } catch (err) { task.status = err.uncertain || ['completed','succeeded','saving'].includes(task.upstreamStatus) ? 'unknown' : 'failed'; task.error = [config.OPENAI_API_KEY, config.SEEDANCE_API_KEY].filter(Boolean).reduce((message, key) => message.split(key).join('[REDACTED]'), err.message); if (cosStorage.enabled) task.error = cosStorage.redactError(task.error); task.completedAt = now(); await saveState(state); }
+}
+const verifyingTasks = new Map();
+function redactTaskError(message, config) {
+  let text = [config.OPENAI_API_KEY, config.SEEDANCE_API_KEY].filter(Boolean).reduce((acc, key) => acc.split(key).join('[REDACTED]'), message || '上游查询失败');
+  if (cosStorage.enabled) text = cosStorage.redactError(text);
+  return text;
+}
+async function verifyVideoTask(taskId) {
+  if (verifyingTasks.has(taskId)) return verifyingTasks.get(taskId);
+  const promise = (async () => {
+    const state = await readState(), config = modelSettings.current();
+    const task = state.tasks.find(item => item.id === taskId);
+    if (!task) throw Object.assign(new Error('找不到该任务'), { status: 404 });
+    if (task.kind !== 'video') throw Object.assign(new Error('仅视频任务支持手动核实状态'), { status: 400 });
+    const existing = state.results.filter(result => result.taskId === task.id);
+    if (existing.length) {
+      if (task.status !== 'completed') {
+        task.status = 'completed'; task.resultIds = existing.map(item => item.id); task.provider = existing[0].provider; task.completedAt ||= existing[0].createdAt; delete task.error;
+        await saveState(state);
+      }
+      return { task: publicTask(task), result: publicMedia(existing[0]), outcome: 'completed', message: '视频任务已完成' };
+    }
+    if (!task.remoteTaskId) throw Object.assign(new Error('该任务尚未取得上游任务 ID，无法核实状态'), { status: 400 });
+    if (!['queued', 'running', 'unknown'].includes(task.status)) return { task: publicTask(task), outcome: task.status, message: '该任务已结束' };
+    if (mediaExpired(task)) throw Object.assign(new Error('任务已超过保留期，无法再核实'), { status: 400 });
+    if (!configured('seedance', config)) throw Object.assign(new Error('当前未配置视频接口，无法核实状态'), { status: 400 });
+    if (task.videoApiType && task.videoApiType !== config.VIDEO_API_TYPE) throw Object.assign(new Error('当前视频接口类型与原任务不一致，无法核实'), { status: 400 });
+    if (task.videoBaseUrl && task.videoBaseUrl !== config.SEEDANCE_BASE_URL) throw Object.assign(new Error('当前视频服务地址与原任务不一致，无法核实'), { status: 400 });
+    const savedConfig = { ...config, SEEDANCE_MODEL: task.model || config.SEEDANCE_MODEL, PUBLIC_ASSET_BASE_URL: task.agentAssetBaseUrl || config.PUBLIC_ASSET_BASE_URL };
+    let checked;
+    try { checked = await checkVideoTaskOnce(task.remoteTaskId, savedConfig); }
+    catch (err) { throw Object.assign(new Error('核实失败：' + redactTaskError(err.message, savedConfig)), { status: 502 }); }
+    if (checked.upstreamStatus) task.upstreamStatus = checked.upstreamStatus;
+    if (Number.isFinite(checked.progress)) task.progress = checked.progress;
+    if (checked.state === 'completed') {
+      const savedResults = state.results.filter(result => result.taskId === task.id);
+      if (savedResults.length) {
+        task.status = 'completed'; task.resultIds = savedResults.map(item => item.id); task.provider = savedResults[0].provider; task.completedAt ||= savedResults[0].createdAt; delete task.error;
+        await saveState(state);
+        return { task: publicTask(task), result: publicMedia(savedResults[0]), outcome: 'completed', message: '已核实：视频已生成完成并同步到页面' };
+      }
+      if (checked.response) { task.upstreamStatus = 'saving'; await saveState(state); }
+      const dataUrl = checked.url || await storeVideo(checked.response, task.id);
+      const afterStore = state.results.filter(result => result.taskId === task.id);
+      if (afterStore.length) {
+        task.status = 'completed'; task.resultIds = afterStore.map(item => item.id); task.provider = afterStore[0].provider; task.completedAt ||= afterStore[0].createdAt; delete task.error;
+        await saveState(state);
+        return { task: publicTask(task), result: publicMedia(afterStore[0]), outcome: 'completed', message: '已核实：视频已生成完成并同步到页面' };
+      }
+      const result = { id: id('result'), shotId: task.shotId, taskId: task.id, kind: 'video', status: 'completed', name: `视频结果 ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`, dataUrl, provider: checked.type, prompt: task.prompt, createdAt: now() };
+      const shot = state.shots.find(item => item.id === task.shotId);
+      const project = state.projects.find(item => item.id === shot?.projectId);
+      numberMedia(project, result);
+      state.results.push(result);
+      task.status = 'completed'; task.provider = checked.type; task.resultIds = [result.id]; task.completedAt = now(); delete task.error;
+      await saveState(state);
+      void mediaPreviews.warm(result);
+      return { task: publicTask(task), result: publicMedia(result), outcome: 'completed', message: '已核实：视频已生成完成并同步到页面' };
+    }
+    if (checked.state === 'failed') {
+      task.status = 'failed'; task.error = redactTaskError(checked.error, savedConfig); task.completedAt = now();
+      await saveState(state);
+      return { task: publicTask(task), outcome: 'failed', message: '已核实：上游任务已失败' };
+    }
+    await saveState(state);
+    const progressText = Number.isFinite(checked.progress) ? `（当前进度 ${Math.floor(checked.progress)}%）` : '';
+    return { task: publicTask(task), outcome: 'pending', message: `上游仍在生成中${progressText}，请稍后再试` };
+  })().finally(() => verifyingTasks.delete(taskId));
+  verifyingTasks.set(taskId, promise);
+  return promise;
 }
 function startTask(task, state, config) {
   return runTask(task, state, config).catch(err => {
@@ -580,6 +654,10 @@ async function api(req, res, pathname, url) {
     await saveState(state);
     startTask(task, state, config);
     return send(res, 202, task);
+  }
+  const verifyTaskRoute = pathname.match(/^\/api\/tasks\/([^/]+)\/verify$/);
+  if (req.method === 'POST' && verifyTaskRoute) {
+    return send(res, 200, await verifyVideoTask(verifyTaskRoute[1]));
   }
   if (req.method === 'POST' && pathname.startsWith('/api/results/')) { const result = state.results.find((r) => r.id === pathname.split('/').pop()); if (!result) return error(res, '找不到结果', 404); requireMedia(result); const body = await jsonBody(req); const shot = state.shots.find((s) => s.id === result.shotId); if (!shot) return error(res, '找不到镜头', 404); if (result.kind === 'image') shot.selectedImageId = result.id; if (result.kind === 'video') shot.selectedVideoId = result.id; await saveState(state); return send(res, 200, shot); }
   if (req.method === 'POST' && pathname === '/api/export') { const body = await jsonBody(req); const shotIds = body.shotIds || []; const shots = state.shots.filter((s) => shotIds.includes(s.id)); return send(res, 200, { ok: true, filename: `ai-media-flow-${Date.now()}.json`, manifest: shots.map((shot) => ({ name: shot.name, image: findMedia(state, shot.selectedImageId)?.name || null, video: state.results.find((r) => r.id === shot.selectedVideoId)?.name || null })) }); }
