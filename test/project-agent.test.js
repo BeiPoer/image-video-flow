@@ -109,7 +109,65 @@ test('visual batches require explicit confirmation and retry only confirmed fail
   assert.equal(started.at(-1).prompt, started[3].prompt);
 });
 
+test('writing watch prompts stays in chat until the user asks to generate a video', async t => {
+  const prompts = Array.from({ length: 10 }, (_, i) => '@图29 手表镜头 ' + (i + 1));
+  const plan = { skill: 'video', prompts, references: [{ label: '图29' }] };
+  const requests = [];
+  let answer;
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    requests.push(JSON.parse(options.body).messages);
+    return Response.json({ choices: [{ message: { content: JSON.stringify(answer) } }] });
+  });
+  const state = {
+    projects: [{ id: 'p' }], shots: [], tasks: [], results: [],
+    assets: [{ id: 'watch', projectId: 'p', kind: 'image', mediaNumber: 29, dataUrl: 'present', createdAt: new Date().toISOString() }],
+  };
+  const agent = createProjectAgent({
+    currentSettings: () => ({ ...defaults, TEXT_API_KEY: 'mock', TEXT_MODEL: 'mock' }),
+    jsonBody: async req => req.body,
+    send: (res, status, value) => { res.value = value; },
+    saveState: async () => {},
+    buildTask: body => body,
+    imageOriginal: async () => 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30"/>',
+  });
+  async function post(text, response) {
+    answer = response;
+    const res = {}, url = new URL('http://local/api/projects/p/agent/message');
+    await agent({ method: 'POST', body: { text }, headers: { 'content-type': 'application/json' } }, res, url.pathname, url, state);
+    return res.value;
+  }
+  const written = await post('@图29 根据这个手表，写十个不同的场景镜头片段提示词6秒\n尺寸：9：16\n要有点运镜\n负面提示词：手表变形', { reply: '请确认方案', plan });
+  assert.match(requests[0][0].content, /本轮只写文字/);
+  assert.ok(requests[0].at(-1).content.some(part => part.type === 'image_url'));
+  assert.equal(written.messages.at(-1).text, prompts.map((p, i) => (i + 1) + '. ' + p).join('\n\n'));
+  assert.equal(written.plans.length, 0);
+
+  const revised = await post('再设计一条分镜', { reply: '逆光下推近表盘。', plan: null });
+  assert.equal(revised.messages.at(-1).text, '逆光下推近表盘。');
+  assert.equal(revised.plans.length, 0);
+
+  const chosen = await post('用第 3 条提示词和 @图29 生成视频', { reply: '', plan: { ...plan, prompts: [prompts[2]] } });
+  assert.doesNotMatch(requests.at(-1)[0].content, /本轮只写文字/);
+  assert.equal(chosen.plans.length, 1);
+  assert.equal(chosen.plans[0].status, 'pending');
+  assert.deepEqual(chosen.plans[0].prompts, [prompts[2]]);
+
+  const edited = await post('重写提示词，改成慢推镜头', {
+    reply: '', plan: { ...plan, prompts: ['慢推至 @图29 表盘'], replacePlanId: chosen.plans[0].id },
+  });
+  const pending = edited.plans.filter(item => item.status === 'pending');
+  assert.equal(pending.length, 1);
+  assert.deepEqual(pending[0].prompts, ['慢推至 @图29 表盘']);
+
+  const rejected = await post('用 @图29 生成十个视频', { reply: '', plan });
+  assert.match(rejected.messages.at(-1).text, /需要一条提示词/);
+  assert.equal(rejected.plans.length, edited.plans.length);
+  assert.equal(state.tasks.length, 0);
+});
+
 test('ordinary replies arrive before completion, while plans arrive only after they are saved', { timeout: 8000 }, async t => {
+  const sentAt = Date.parse('2026-12-03T12:23:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now: sentAt });
   const gates = new Map(['chat', 'plan'].map(name => [name, Promise.withResolvers()]));
   const planStarted = Promise.withResolvers();
   const upstream = await listen(createServer(async (req, res) => {
@@ -165,11 +223,14 @@ test('ordinary replies arrive before completion, while plans arrive only after t
   const chunks = responseLines(chat.body, 500000);
   assert.deepEqual(JSON.parse((await chunks.next()).value), { type: 'delta', text: '先到这句\n' });
   assert.equal(saves.length, 0);
+  t.mock.timers.tick(120_000);
   gates.get('chat').resolve();
   const remaining = [];
   for await (const line of chunks) remaining.push(JSON.parse(line));
   assert.deepEqual(remaining[0], { type: 'delta', text: '第二句' });
   assert.equal(remaining[1].view.messages.at(-1).text, '先到这句\n第二句');
+  assert.deepEqual(saves[0].projectAgents.p.messages.map(m => m.createdAt),
+    ['2026-12-03T12:23:00.000Z', '2026-12-03T12:25:00.000Z']);
 
   const planRequest = post('生图');
   await planStarted.promise;
@@ -248,8 +309,15 @@ test('agent view exposes result prompts and panel copies messages and thumbnail 
       configured: true, model: 'mock', more: false, plans: [], tasks: [],
       assets: res.value.assets,
       messages: [
-        { id: 'm1', role: 'user', text: '看看 @图1 和 @图2', references: [{ id: 'asset-1', label: '图1' }, { id: 'res-1', label: '图2' }] },
-        { id: 'm2', role: 'assistant', text: '图2 的光影氛围很贴合需求。' },
+        { id: 'old', role: 'assistant', text: '历史消息' },
+        { id: 'm1', role: 'user', createdAt: new Date(2026, 11, 3, 20, 23).toISOString(), text: '看看 @图1 和 @图2', references: [{ id: 'asset-1', label: '图1' }, { id: 'res-1', label: '图2' }] },
+        { id: 'm2', role: 'assistant', createdAt: new Date(2026, 11, 3, 20, 25).toISOString(), text: '图2 的光影氛围很贴合需求。' },
+        { id: 'm3', role: 'user', createdAt: new Date(2026, 11, 3, 20, 26).toISOString(), text: '继续' },
+        { id: 'm4', role: 'user', createdAt: new Date(2026, 11, 4, 0, 0).toISOString(), text: '跨天' },
+        { id: 'm5', role: 'assistant', createdAt: new Date(2026, 11, 4, 0, 1).toISOString(), text: '好的' },
+        { id: 'm6', role: 'user', createdAt: new Date(2026, 11, 4, 12, 0).toISOString(), text: '间隔不足十二小时' },
+        { id: 'm7', role: 'user', createdAt: new Date(2026, 11, 5, 5, 0).toISOString(), text: '早上' },
+        { id: 'm8', role: 'user', createdAt: new Date(2026, 11, 5, 17, 0).toISOString(), text: '正好十二小时' },
       ],
     }),
     state,
@@ -267,6 +335,13 @@ test('agent view exposes result prompts and panel copies messages and thumbnail 
   await new Promise(resolve => setImmediate(resolve));
 
   const html = stub('agentMessages').innerHTML;
+  assert.equal(html.match(/<time /g).length, 6);
+  assert.match(html, /12月3日周四 20:23<\/time><div class="agent-message-bubble"/);
+  assert.match(html, /class="agent-message-bubble" title="2026年12月3日 20:26"/);
+  assert.doesNotMatch(html, /12月3日周四 20:26|12月4日周五 12:00/);
+  assert.match(html, /12月4日周五 00:00<\/time>/);
+  assert.match(html, /12月5日周六 17:00<\/time>/);
+  assert.match(html, /data-agent-copy-message="m2".*?<\/button><time [^>]+>12月3日 20:25<\/time>/);
   assert.match(html, /data-agent-copy-message="m1"/);
   assert.match(html, /data-agent-copy-message="m2"/);
   assert.match(html, /data-agent-copy-prompt="res-1"/);

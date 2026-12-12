@@ -16,6 +16,25 @@ const copyIcons =
   '<svg class="agent-copied-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M3.5 8.5 6.5 11.5 12.5 4.5"></path></svg>';
 
+const messageGap = 12 * 60 * 60 * 1000;
+
+function messageTime(createdAt, user = false, previousAt) {
+  if (!createdAt) return { html: '', title: '' };
+  const date = new Date(createdAt);
+  if (!Number.isFinite(date.getTime())) return { html: '', title: '' };
+  const day = (date.getMonth() + 1) + '月' + date.getDate() + '日';
+  const weekday = user ? '周' + '日一二三四五六'[date.getDay()] : '';
+  const clock = [date.getHours(), date.getMinutes()].map(n => String(n).padStart(2, '0')).join(':');
+  const title = date.getFullYear() + '年' + day + ' ' + clock;
+  if (user && previousAt) {
+    const previous = new Date(previousAt);
+    if (date.toDateString() === previous.toDateString() && date - previous < messageGap) return { html: '', title };
+  }
+  const html = '<time class="agent-message-time" datetime="' + date.toISOString() + '" title="' +
+    title + '">' + day + weekday + ' ' + clock + '</time>';
+  return { html, title };
+}
+
 async function copyText(text) {
   if (navigator.clipboard?.writeText) {
     try {
@@ -42,7 +61,7 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
   const panel = $('#projectAgent'), toggle = $('#agentToggle'), timeline = $('#agentTimeline');
   const input = $('#agentInput'), menu = $('#agentMentions'), feedback = $('#agentFeedback');
   const editor = $('#agentEditor'), older = $('#agentLoadOlder');
-  const streamRegion = $('#agentStream'), sentText = $('#agentSentText');
+  const streamRegion = $('#agentStream'), sentText = $('#agentSentText'), sentTime = $('#agentSentTime');
   const reply = $('#agentReply'), replyText = $('#agentReplyText');
   let isOpen = window.matchMedia('(min-width: 1021px)').matches;
   let projectId, activeEditor, matches = [], range, selected = 0;
@@ -69,6 +88,8 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
     const nearEnd = timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop < 45;
     streamRegion.hidden = !active;
     reply.hidden = !active?.reply;
+    setStableMarkup(sentTime, active?.time.html || '');
+    sentText.title = active?.time.title || '';
     if (sentText.textContent !== (active?.text || '')) sentText.textContent = active?.text || '';
     if (replyText.textContent !== (active?.reply || '')) replyText.textContent = active?.reply || '';
     if (scroll || nearEnd) timeline.scrollTop = timeline.scrollHeight;
@@ -142,7 +163,7 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
     return state.tasks.find(task => task.id === id) || data()?.tasks.find(task => task.id === id);
   }
 
-  function planCard(plan) {
+  function planCard(plan, createdAt = plan.createdAt) {
     const details = plan.kind === 'image'
       ? (imageRatios.find(item => item.size === plan.params.size)?.label || plan.params.size) + ' · ' + (plan.params.n * plan.prompts.length) + ' 张'
       : [plan.params.duration + ' 秒', plan.params.ratio, plan.params.resolution, plan.mode === 'frames' ? '首尾帧' : '参考图',
@@ -186,7 +207,7 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
       escape([details, plan.model, plan.demo ? '演示模式' : '', cost].filter(Boolean).join(' · ')) + '</p>' + refList(plan.references) +
       (additions.length ? '<p class="agent-plan-description">确认后加入素材确认区：' + escape(additions.join('、')) + '</p>' : '') +
       (plan.stale && plan.status === 'pending' ? '<p class="agent-plan-error">生成设置有变更，请更新方案。</p>' : '') +
-      prompts + (actions ? '<div class="agent-actions">' + actions + '</div>' : '') + '</article>';
+      prompts + (actions ? '<div class="agent-actions">' + actions + '</div>' : '') + messageTime(createdAt).html + '</article>';
   }
 
   function paint(scroll = false) {
@@ -199,19 +220,23 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
     input.readOnly = loading;
     older.hidden = !view?.more;
     const displayed = new Set(), plans = new Map(view?.plans.map(plan => [plan.id, plan]));
-    let html = (view?.messages || []).map(message => {
+    let html = (view?.messages || []).map((message, index, messages) => {
       if (message.planId) {
         displayed.add(message.planId);
         const plan = plans.get(message.planId);
-        return plan ? planCard(plan) : '';
+        return plan ? planCard(plan, message.createdAt) : '';
       }
+      const user = message.role === 'user';
+      const previousAt = index ? messages[index - 1].createdAt : view.previousMessageAt;
+      const time = messageTime(message.createdAt, user, previousAt);
       const body = '<p class="agent-message-text">' + escape(message.text) + '</p>' + refList(message.references);
       const copyAction = message.text
-        ? '<div class="agent-message-actions"><button class="agent-copy-btn" type="button" data-agent-copy-message="' + escape(message.id) +
-          '" aria-label="复制消息内容" title="复制">' + copyIcons + '<span class="agent-copied-label">已复制</span></button></div>'
+        ? '<button class="agent-copy-btn" type="button" data-agent-copy-message="' + escape(message.id) +
+          '" aria-label="复制消息内容" title="复制">' + copyIcons + '<span class="agent-copied-label">已复制</span></button>'
         : '';
-      return '<article class="agent-message' + (message.role === 'user' ? ' agent-message-user' : '') + '">' +
-        (message.role === 'user' ? '<div class="agent-message-bubble">' + body + '</div>' : body) + copyAction + '</article>';
+      return '<article class="agent-message' + (user ? ' agent-message-user' : '') + '">' +
+        (user ? time.html + '<div class="agent-message-bubble" title="' + time.title + '">' + body + '</div>' : body) +
+        '<div class="agent-message-actions">' + copyAction + (user ? '' : time.html) + '</div></article>';
     }).join('');
     for (const plan of view?.plans || []) {
       if (plan.status === 'pending' && !displayed.has(plan.id)) html += planCard(plan);
@@ -243,6 +268,7 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
       view.messages = [...messages.values()];
       view.plans = [...plans.values()];
       view.more = prepend ? view.more : previous.more;
+      if (!prepend) view.previousMessageAt = previous.previousMessageAt;
       view.extraHistory = true;
     }
     projects.set(target, view);
@@ -342,7 +368,10 @@ export function bindProjectAgent({ $, request, state, currentProject, assetsForP
     if (!target || pending.has(target)) return false;
     const streaming = path === '/message' && !generates;
     pending.add(target);
-    if (streaming) streams.set(target, { text: body.text, reply: '' });
+    if (streaming) {
+      const time = messageTime(new Date(), true, data()?.messages.at(-1)?.createdAt);
+      streams.set(target, { text: body.text, reply: '', time });
+    }
     showFeedback(generates ? '正在确认和提交…' : '助手正在处理…');
     paint(streaming);
     try {

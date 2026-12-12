@@ -101,11 +101,26 @@
   }
 }
 
-.agent-message-user {
-  margin-left: 30px;
+.agent-message-time {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+.agent-message-user .agent-message-time {
+  display: block;
+  margin-bottom: 8px;
+  text-align: center;
+}
+
+.agent-plan > .agent-message-time {
+  display: block;
+  margin-top: 10px;
 }
 
 .agent-message-bubble {
+  margin-left: 30px;
   padding: 11px 14px;
   background: var(--accent-soft);
   border: 1px solid rgba(79, 70, 229, 0.14);
