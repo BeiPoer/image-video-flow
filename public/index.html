@@ -33,7 +33,17 @@
     <section class="workflow-section prep-section" aria-labelledby="prepTitle">
       <div class="section-marker"><span>01</span><div><b>素材预处理区</b><small>准备、上传和调整图片</small></div></div>
       <div class="section-body">
-        <div class="section-intro"><p class="eyebrow">PREPARE MATERIALS</p><h1 id="prepTitle">先把素材放进来</h1><p>可以拖入图片，也可以直接 Ctrl+V 粘贴。上传图和生出的图，都可以继续作为参考图生图。资源仅保留 7 天，到期自动删除，重要内容请及时下载。</p></div>
+        <div class="section-intro">
+          <p class="eyebrow">PREPARE MATERIALS</p>
+          <div class="prep-title-row">
+            <h1 id="prepTitle">先把素材放进来</h1>
+            <button id="clearExpiredMedia" class="outline-button" type="button" hidden>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>
+              <span id="clearExpiredLabel">清理过期素材</span>
+            </button>
+          </div>
+          <p>可以拖入图片，也可以直接 Ctrl+V 粘贴。上传图和生出的图，都可以继续作为参考图生图。资源仅保留 7 天，到期自动删除，重要内容请及时下载。</p>
+        </div>
         <div class="materials-heading"><h2>上传的素材 <span id="uploadedCount">0</span></h2><div><button type="button" class="outline-button media-toggle" data-media-toggle aria-controls="uploadedMaterials" aria-expanded="true">折叠为单行</button><button id="restoreMaterialsButton" class="outline-button" type="button" hidden>恢复移除的素材</button><button id="uploadButton" class="outline-button" type="button">＋ 上传图片</button></div></div>
         <div id="uploadedMaterials" data-media-grid class="material-strip" aria-label="上传的素材"></div>
         <div class="materials-heading"><h2>生成的素材 <span id="generatedCount">0</span></h2><div><span>拖入参考图区，可继续改图</span><button type="button" class="outline-button media-toggle" data-media-toggle aria-controls="generatedMaterials" aria-expanded="true">折叠为单行</button></div></div>

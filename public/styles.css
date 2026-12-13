@@ -991,6 +991,20 @@ select:focus-visible {
    素材容器与卡片 (Material Grids & Cards)
    ========================================================================== */
 
+.prep-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#clearExpiredMedia:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: currentColor;
+  background: var(--danger-soft);
+}
+
 .materials-heading {
   display: flex;
   align-items: center;

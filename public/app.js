@@ -194,10 +194,14 @@ function imageCard(item) {
   const selected=selectedImageIds.includes(item.id);
   return '<article class="material-thumb image-card confirmed '+(selected?'video-selected':'')+'" data-image-id="'+esc(item.id)+'"><div class="material-thumb-picture"><button type="button" class="material-preview-button" draggable="true" data-drag-image="'+esc(item.id)+'" data-preview-image="'+esc(item.id)+'" aria-label="预览'+esc(item.name)+'">'+preview(item)+'</button><button type="button" class="material-remove" data-action="remove-confirm" aria-label="从确认区移除'+esc(item.name)+'" title="从确认区移除">×</button>'+reuseGenerationButton(item)+'</div><span class="material-name" title="'+esc(item.name)+'">'+numberBadge(item)+esc(item.name)+'</span><div class="material-thumb-actions"><button type="button" data-action="video-select">'+(selected?'✓ 视频已选':'用于视频')+'</button></div></article>';
 }
+function projectUploads() {
+  const cleared = new Set(currentProject()?.clearedSharedAssetIds);
+  return state.assets.filter(item => item.projectId === projectId || (!item.projectId && !cleared.has(item.id)));
+}
 function prepImages() {
   const shots = new Set(state.shots.filter(shot=>shot.projectId===projectId).map(shot=>shot.id));
   const canvas = currentProject()?.canvas || {}, hidden = new Set(canvas.hiddenNodeIds || []);
-  const images = [...state.assets.filter(item=>!item.projectId||item.projectId===projectId), ...state.results.filter(item=>shots.has(item.shotId))];
+  const images = [...projectUploads(), ...state.results.filter(item=>shots.has(item.shotId))];
   return images.filter(item=>item.kind==='image'&&!hidden.has(item.id)&&!hidden.has(item.taskId)).sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||''));
 }
 function prepThumbnail(item) {
@@ -321,7 +325,42 @@ $('#closeImagePreview').addEventListener('click',()=>$('#imagePreviewDialog').cl
 $('#imagePreviewDialog').addEventListener('close',()=>{previewImageId=null;$('#imagePreviewFull').removeAttribute('src');$('#imagePreviewFull').alt='';});
 $('#imagePreviewDialog').addEventListener('click',event=>{if(event.target===$('#imagePreviewDialog'))$('#imagePreviewDialog').close();});
 
+function expiredMediaCount() {
+  const shots = new Set(state.shots.filter(shot => shot.projectId === projectId).map(shot => shot.id));
+  const tasks = new Set(state.tasks.filter(task => shots.has(task.shotId)).map(task => task.id));
+  const uploads = projectUploads().filter(item => item.deletedAt && (item.projectId || item.kind === 'image'));
+  return uploads.length + state.results.filter(item => item.deletedAt &&
+    (item.shotId ? shots.has(item.shotId) : tasks.has(item.taskId))).length;
+}
+
+$('#clearExpiredMedia').addEventListener('click', async () => {
+  const project = currentProject(), button = $('#clearExpiredMedia');
+  if (!project || button.disabled) return;
+  const count = expiredMediaCount();
+  if (!count || !window.confirm('清理「' + project.name + '」中的 ' + count + ' 项过期素材？包括上传和生成的素材，确认区也会同步清理。保留未过期素材和任务记录。清理后无法恢复。')) return;
+  button.disabled = true;
+  $('#clearExpiredLabel').textContent = '清理中…';
+  try {
+    await projectSaveQueue;
+    const { removed } = await request('/api/projects/' + encodeURIComponent(project.id) + '/expired-media', { method: 'DELETE' });
+    await refresh();
+    if (projectId === project.id) projectAgentPanel?.refresh();
+    showToast(removed ? '已清理 ' + removed + ' 项过期素材' : '没有需要清理的过期素材');
+  } catch (error) {
+    showToast('清理过期素材失败：' + error.message);
+  } finally {
+    button.disabled = false;
+    renderClearExpiredButton();
+  }
+});
+function renderClearExpiredButton() {
+  const count = currentProject() ? expiredMediaCount() : 0;
+  $('#clearExpiredMedia').hidden = !count;
+  if (!$('#clearExpiredMedia').disabled) $('#clearExpiredLabel').textContent = '清理过期素材（' + count + '）';
+}
+
 function renderPrep() {
+  renderClearExpiredButton();
   const count=$('#imageCount');count.max=String(state.imageMaxCount);
   if(Number(count.value)>state.imageMaxCount)count.value=String(state.imageMaxCount);
   updateEstimates();
@@ -413,7 +452,7 @@ function renderVideoResults() {
     const frame=done?preview(result):'<div class="video-pending-art"><span class="video-pending-icon" aria-hidden="true">▷</span><span class="video-pending-spinner" aria-hidden="true"></span><strong>'+title+'</strong><div class="video-progress"><progress max="100" '+(progress===null?'':'value="'+progress+'" ')+'aria-label="视频生成进度"></progress><span>'+progressLabel+'</span></div><small>'+progressHint+'</small></div>';
     const details=[task.params?.duration?task.params.duration+' 秒':'',task.params?.ratio||task.params?.videoSize||'',task.params?.resolution||''].filter(Boolean).join(' · ');
     const verifyButton = done ? '' : verifyVideoTaskButton(task);
-    return [{id:task.id,html:'<div class="video-result-frame" '+(done?'data-agent-locate="'+esc(result.id)+'" draggable="true" data-drag-image="'+esc(result.id)+'" ':'')+'aria-label="'+esc(title)+'">'+frame+'</div><div class="video-result-info"><div class="video-result-heading"><b title="'+esc(title)+'">'+esc(title)+'</b><span class="video-state '+(done?'done':'working')+'">'+(done?(result.deletedAt?'已删除':'已完成'):'处理中')+'</span></div><p class="video-result-prompt" title="'+esc(task.prompt)+'">'+esc(task.prompt)+'</p><div class="video-result-meta"><span>'+esc(details)+'</span><time>'+esc(new Date(task.createdAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))+'</time></div></div>'+'<div class="video-card-actions">'+(done?reuseGenerationButton(result):verifyButton)+(done&&!result.deletedAt&&projectVideos(state,projectId).some(item=>item.id===result.id)?'<button type="button" class="outline-button" data-confirm-video="'+esc(result.id)+'">＋ 加入确认区</button>':'<small>'+(result?.deletedAt?'资源已删除':'完成后自动加入视频确认区')+'</small>')+'</div>'}];
+    return [{id:task.id,html:'<div class="video-result-frame" '+(done&&!result.deletedAt?'data-agent-locate="'+esc(result.id)+'" draggable="true" data-drag-image="'+esc(result.id)+'" ':'')+'aria-label="'+esc(title)+'">'+frame+'</div><div class="video-result-info"><div class="video-result-heading"><b title="'+esc(title)+'">'+esc(title)+'</b><span class="video-state '+(done?'done':'working')+'">'+(done?(result.deletedAt?'已删除':'已完成'):'处理中')+'</span></div><p class="video-result-prompt" title="'+esc(task.prompt)+'">'+esc(task.prompt)+'</p><div class="video-result-meta"><span>'+esc(details)+'</span><time>'+esc(new Date(task.createdAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))+'</time></div></div>'+'<div class="video-card-actions">'+(done?reuseGenerationButton(result):verifyButton)+(done&&!result.deletedAt&&projectVideos(state,projectId).some(item=>item.id===result.id)?'<button type="button" class="outline-button" data-confirm-video="'+esc(result.id)+'">＋ 加入确认区</button>':'<small>'+(result?.deletedAt?'资源已删除':'完成后自动加入视频确认区')+'</small>')+'</div>'}];
   });
   renderVideoCards($('#videoResults'),cards);
   renderConfirmedVideos();
@@ -423,7 +462,7 @@ function renderConfirmedVideos() {
   const results=projectVideos(state,projectId).filter(result=>result.videoConfirmed!==false);
   $('#confirmedVideoCount').textContent=results.length+' 个';
   $('#confirmedVideosEmpty').hidden=results.length>0;
-  renderVideoCards($('#confirmedVideos'),results.map(result=>({id:result.id,html:'<div class="video-result-frame" draggable="true" data-drag-image="'+esc(result.id)+'" data-agent-locate="'+esc(result.id)+'">'+preview(result)+'</div><div class="confirmed-video-info"><b>'+numberBadge(result)+esc(result.name)+'</b><p title="'+esc(result.prompt||'')+'">'+esc(result.prompt||'')+'</p></div><div class="video-card-actions">'+reuseGenerationButton(result)+'<button type="button" class="primary-button" data-download-video="'+esc(result.id)+'" '+(result.deletedAt?'disabled':'')+'>↓ 下载视频</button><button type="button" class="outline-button" data-unconfirm-video="'+esc(result.id)+'">移除</button></div>'})));
+  renderVideoCards($('#confirmedVideos'),results.map(result=>({id:result.id,html:'<div class="video-result-frame"'+(result.deletedAt?'':' draggable="true" data-drag-image="'+esc(result.id)+'" data-agent-locate="'+esc(result.id)+'"')+'>'+preview(result)+'</div><div class="confirmed-video-info"><b>'+numberBadge(result)+esc(result.name)+'</b><p title="'+esc(result.prompt||'')+'">'+esc(result.prompt||'')+'</p></div><div class="video-card-actions">'+reuseGenerationButton(result)+'<button type="button" class="primary-button" data-download-video="'+esc(result.id)+'" '+(result.deletedAt?'disabled':'')+'>↓ 下载视频</button><button type="button" class="outline-button" data-unconfirm-video="'+esc(result.id)+'">移除</button></div>'})));
 }
 async function confirmVideo(id,confirmed) {
   if(videoConfirmationWrites.has(id))return;
@@ -509,7 +548,7 @@ async function refresh() {
 }
 function restoreProjectSelections() {
   const projectShotIds = new Set(state.shots.filter(shot => shot.projectId === projectId).map(shot => shot.id));
-  const visible = [...state.assets.filter(item => !item.projectId || item.projectId === projectId), ...state.results.filter(item => projectShotIds.has(item.shotId))];
+  const visible = [...projectUploads(), ...state.results.filter(item => projectShotIds.has(item.shotId))];
   const visibleIds = new Set(visible.map(item => item.id));
   prepIds = [...new Set([...prepIds, ...visible.filter(item => item.kind === 'image').map(item => item.id)])].filter(id => visibleIds.has(id));
   const canvas = state.projects.find(project => project.id === projectId)?.canvas;

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve,sep} from 'node:path';
 import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
-import {expireResources,mediaExpired,requireMedia,retentionMs} from '../media-retention.js';
+import {clearExpiredMedia,expireResources,mediaExpired,requireMedia,retentionMs} from '../media-retention.js';
 import {videoFile} from '../video-download.js';
 import {createSettingsStore} from '../model-settings.js';
 import {startWorkflowServer} from './fixtures/workflow-server.js';
@@ -16,6 +16,60 @@ async function directory(t) {
   return dir;
 }
 function emptyState(){return {projects:[],shots:[],assets:[],results:[],tasks:[]};}
+
+test('one cleanup removes only expired project media, preserving tasks, numbering and other projects', async t => {
+  const old = new Date(Date.now() - retentionMs - 60000).toISOString();
+  const app = await startWorkflowServer({
+    projects: [
+      { id:'p', canvas:{ assetIds:['old','fresh'], hiddenNodeIds:['generated'], positions:{ old:{x:1,y:1}, fresh:{x:2,y:2} } } },
+      { id:'q', canvas:{ assetIds:['shared'] } },
+    ],
+    shots:[{id:'s',projectId:'p',selectedImageId:'old'}, {id:'other',projectId:'q'}],
+    assets:[
+      {id:'old', projectId:'p', kind:'image', createdAt:old, mediaNumber:11},
+      {id:'fresh', projectId:'p', kind:'image', mediaNumber:4},
+      {id:'other-upload', projectId:'q', kind:'image', createdAt:old},
+      {id:'shared', kind:'image', createdAt:old},
+    ],
+    tasks:[
+      {id:'ti',shotId:'s',kind:'image',status:'completed',prompt:'表盘',resultIds:['generated','live']},
+      {id:'tv',shotId:'s',kind:'video',status:'completed',resultIds:['video']},
+    ],
+    results:[
+      {id:'generated',shotId:'s',taskId:'ti',kind:'image',createdAt:old,mediaNumber:21},
+      {id:'live',shotId:'s',taskId:'ti',kind:'image',mediaNumber:20},
+      {id:'video',taskId:'tv',kind:'video',createdAt:old,videoConfirmed:true},
+      {id:'other-result',shotId:'other',kind:'image',createdAt:old},
+    ],
+  });
+  t.after(app.stop);
+  const clear = id => app.fetch(app.base + '/api/projects/' + id + '/expired-media', { method:'DELETE' });
+  assert.equal((await clear('missing')).status, 404);
+  assert.deepEqual(await (await clear('p')).json(), { removed:4 });
+  assert.deepEqual(await (await clear('p')).json(), { removed:0 });
+  const saved = JSON.parse(await readFile(join(app.dir, 'state.json'), 'utf8'));
+  assert.deepEqual(saved.assets.map(item => item.id), ['fresh','other-upload','shared']);
+  assert.deepEqual(saved.results.map(item => item.id), ['live','other-result']);
+  assert.deepEqual(saved.projects[0].clearedSharedAssetIds, ['shared']);
+  assert.deepEqual(saved.projects[1].canvas.assetIds, ['shared']);
+  assert.deepEqual(saved.projects[0].canvas, {assetIds:['fresh'],hiddenNodeIds:[],positions:{fresh:{x:2,y:2}}});
+  assert.equal(saved.shots[0].selectedImageId, null);
+  assert.equal(saved.projects[0].mediaNumbers.image, 21);
+  assert.equal(saved.tasks[0].prompt, '表盘');
+  assert.deepEqual(saved.tasks.map(task => task.resultIds), [['live'],[]]);
+});
+
+test('clearing expired cards keeps failed filesystem deletions retryable', async t => {
+  const dir = await directory(t), state = emptyState(), file = 'videos/task-aaaa.mp4';
+  await mkdir(join(dir,'videos'));
+  await writeFile(join(dir,file),'retry');
+  state.assets.push({id:'a',projectId:'p',deletedAt:new Date().toISOString(),purgeFiles:[file]});
+  assert.equal(clearExpiredMedia(state,{id:'p'},false),1);
+  assert.equal(state.assets.length,0);
+  await expireResources(state,dir,async()=>{},Date.now(),false);
+  await assert.rejects(stat(join(dir,file)),{code:'ENOENT'});
+  assert.deepEqual(state.pendingMediaCleanup,[]);
+});
 
 test('seven-day boundary removes bytes and links, preserves tombstones, and cleans disk and stale references',async t=>{
   const dir=await directory(t),time=Date.now(),old=new Date(time-retentionMs).toISOString(),fresh=new Date(time-retentionMs+1).toISOString();

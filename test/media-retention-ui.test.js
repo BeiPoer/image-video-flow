@@ -15,6 +15,7 @@ test('expired images and videos retain placeholders, clear drafts and previews, 
   const data={projects:[{id:'p',canvas:{workflow:'confirmed-materials-v1',assetIds:['a'],positions:{},viewport:{x:0,y:0,zoom:1}}}],shots:[{id:'s',projectId:'p'}],assets:[{id:'a',projectId:'p',kind:'image',name:'上传图片',dataUrl:'data:image/png;base64,YQ=='}],results:[{id:'i',shotId:'s',taskId:'ti',kind:'image',name:'生成图片',dataUrl:'data:image/png;base64,Yg=='},{id:'v',shotId:'s',taskId:'tv',kind:'video',name:'生成视频',provider:'openai',dataUrl:'https://example.test/video.mp4'}],tasks:[{id:'ti',shotId:'s',kind:'image',status:'completed'},{id:'tv',shotId:'s',kind:'video',status:'completed'}],models:{},providers:{},videoApiType:'openai'};
   const context=vm.createContext({generationConfig,projectVideos,setStableMarkup,renderVideoCards,imageRatios,structuredClone,console,setTimeout(){},clearTimeout(){},bindSettings(){},document:{body:node('body'),querySelector:selector=>node(selector.slice(1)),querySelectorAll:()=>[]},window:{location:{hash:'#/project/p'},addEventListener(){}},fetch:async(path,options)=>{calls.push({path,options});return{ok:true,json:async()=>structuredClone(data)};}});
   vm.runInContext(script,context);await vm.runInContext('refresh()',context);
+  assert.equal(node('clearExpiredMedia').hidden,true);
   vm.runInContext("addImageReference('a');chooseImage('a');openImagePreview('a')",context);
   assert.equal(node('imagePreviewDialog').open,true);
   for(const record of [...data.assets,...data.results]){record.deletedAt=new Date().toISOString();delete record.dataUrl;}
@@ -31,4 +32,23 @@ test('expired images and videos retain placeholders, clear drafts and previews, 
   await vm.runInContext("addImageReference('a');chooseImage('a');downloadVideo('v')",context);
   assert.equal(calls.length,previousCalls);assert.equal(vm.runInContext('imageReferenceIds.length+selectedImageIds.length',context),0);
   assert.equal(projectVideos(data,'p').length,1,'confirmed video tombstone must remain visible');
+  assert.equal(node('clearExpiredMedia').hidden,false);
+  assert.equal(node('clearExpiredLabel').textContent,'清理过期素材（3）');
+  context.window.confirm=()=>false;
+  await node('clearExpiredMedia').handlers.click();
+  assert.equal(calls.length,previousCalls);
+  context.window.confirm=()=>true;
+  const originalFetch=context.fetch;
+  context.fetch=async(path,options)=>{
+    if(options.method!=='DELETE') return originalFetch(path,options);
+    assert.equal(path,'/api/projects/p/expired-media');
+    data.assets=[];data.results=[];data.projects[0].canvas.assetIds=[];
+    return {ok:true,json:async()=>({removed:3})};
+  };
+  await node('clearExpiredMedia').handlers.click();
+  assert.equal(node('clearExpiredMedia').hidden,true);
+  assert.match(node('toast').textContent,/已清理 3 项/);
+  for(const id of ['uploadedMaterials','generatedMaterials','confirmedGrid','videoResults','confirmedVideos']){
+    assert.doesNotMatch(node(id).innerHTML,/已删除/);
+  }
 });

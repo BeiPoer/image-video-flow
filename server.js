@@ -15,7 +15,7 @@ import { createSettingsStore, validateSettings } from './model-settings.js';
 import { checkVideoTaskOnce, generateVideo, videoRequest } from './video-api.js';
 import { createCosStore } from './cos-storage.js';
 import { createAccessControl } from './access-control.js';
-import { expireResources, mediaExpired, requireMedia, retentionMs } from './media-retention.js';
+import { clearExpiredMedia, expireResources, mediaExpired, requireMedia, retentionMs } from './media-retention.js';
 import { createStateStore } from './state-store.js';
 import { createMediaPreviews } from './media-previews.js';
 import { imageOriginal } from './image-originals.js';
@@ -52,10 +52,15 @@ function cleanExpiredMedia(scanFiles = false) {
 async function cleanExpiredCloud() {
   if (!cosStorage.enabled) return;
   const state=await readState();
-  for (const record of [...state.assets,...state.results]) if (mediaExpired(record)) {
-    try { await cosStorage.remove(record.id); }
+  const pending = (state.pendingMediaCleanup || []).filter(item => item.cloud);
+  for (const record of [...state.assets,...state.results,...pending]) if (mediaExpired(record)) {
+    try {
+      await cosStorage.remove(record.id);
+      if (record.cloud) record.cloud = false;
+    }
     catch (err) { console.error('过期云端素材删除失败，将重试：',err.message); }
   }
+  if (pending.some(item => !item.cloud)) await saveState(state);
 }
 function error(res, message, status = 400) { send(res, status, { error: message }); }
 function sampleResult(kind, prompt) {
@@ -548,6 +553,14 @@ async function api(req, res, pathname, url) {
   }
   const state = await readState();
   if (await projectAgent(req, res, pathname, url, state)) return;
+  const expiredRoute = /^\/api\/projects\/([^/]+)\/expired-media$/.exec(pathname);
+  if (expiredRoute && req.method === 'DELETE') {
+    const project = state.projects.find(item => item.id === expiredRoute[1]);
+    if (!project) return error(res, '找不到项目', 404);
+    const removed = clearExpiredMedia(state, project, cosStorage.enabled || existsSync(join(dataDir, 'cos-objects.json')));
+    if (removed) await saveState(state);
+    return send(res, 200, { removed });
+  }
   const confirmationRoute=/^\/api\/results\/([^/]+)\/video-confirmation$/.exec(pathname);
   if (confirmationRoute && req.method==='PATCH') {
     const result=state.results.find(item=>item.id===confirmationRoute[1]);

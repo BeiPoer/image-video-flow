@@ -51,13 +51,17 @@ export async function expireResources(state, dataDir, save, time = Date.now(), s
   if (changed || pendingSaves.has(state)) await persist();
   changed = false;
   const liveFiles = new Set(records.filter(record=>!mediaExpired(record,time)).flatMap(filesFor));
-  for (const record of records) if (record.deletedAt && record.purgeFiles?.length) {
+  for (const record of [...records, ...(state.pendingMediaCleanup || [])]) if (record.deletedAt && record.purgeFiles?.length) {
     for (const file of [...record.purgeFiles]) {
       if (!/^(?:(?:videos\/task-[a-f0-9-]+|video-downloads\/[a-f0-9]{64})\.mp4|previews\/(?:asset|result)-[A-Za-z0-9_-]+\.(?:webp|source\.mp4))$/.test(file)) throw new Error('无效的过期资源文件路径');
       try { if (!liveFiles.has(file)) await rm(join(dataDir,file),{force:true}); }
       catch (err) { errors.push(err); continue; }
       record.purgeFiles = record.purgeFiles.filter(value=>value!==file); changed = true;
     }
+  }
+  if (state.pendingMediaCleanup?.some(item => !item.purgeFiles?.length && !item.cloud)) {
+    state.pendingMediaCleanup = state.pendingMediaCleanup.filter(item => item.purgeFiles?.length || item.cloud);
+    changed = true;
   }
   if (changed) await persist();
   if (!scanFiles) return errors;
@@ -77,4 +81,48 @@ export async function expireResources(state, dataDir, save, time = Date.now(), s
     }
   }
   return errors;
+}
+
+// Called after expireResources has removed the payloads and marked expired records.
+export function clearExpiredMedia(state, project, checkCloud) {
+  const shots = new Set(state.shots.filter(shot => shot.projectId === project.id).map(shot => shot.id));
+  const tasks = new Set(state.tasks.filter(task => shots.has(task.shotId)).map(task => task.id));
+  const removed = new Set();
+  function keep(record) {
+    if (!record.deletedAt) return true;
+    removed.add(record.id);
+    // A failed file deletion or outstanding cloud cleanup must survive removing the card.
+    if (record.purgeFiles?.length || checkCloud) {
+      (state.pendingMediaCleanup ??= []).push({
+        id: record.id, deletedAt: record.deletedAt, purgeFiles: record.purgeFiles, cloud: checkCloud,
+      });
+    }
+    return false;
+  }
+  state.assets = state.assets.filter(item => item.projectId !== project.id || keep(item));
+  state.results = state.results.filter(item => {
+    const owned = item.shotId ? shots.has(item.shotId) : tasks.has(item.taskId);
+    return !owned || keep(item);
+  });
+  // Legacy uploads without an owner are visible in multiple projects.
+  const shared = new Set(project.clearedSharedAssetIds);
+  for (const item of state.assets) {
+    if (!item.projectId && item.kind === 'image' && item.deletedAt && !shared.has(item.id)) {
+      shared.add(item.id);
+      removed.add(item.id);
+    }
+  }
+  if (!removed.size) return 0;
+  if (shared.size) project.clearedSharedAssetIds = [...shared];
+  const canvas = project.canvas;
+  if (canvas) {
+    for (const field of ['assetIds', 'hiddenNodeIds']) {
+      if (canvas[field]) canvas[field] = canvas[field].filter(id => !removed.has(id));
+    }
+    if (canvas.positions) for (const id of removed) delete canvas.positions[id];
+  }
+  for (const task of state.tasks) {
+    if (tasks.has(task.id) && task.resultIds) task.resultIds = task.resultIds.filter(id => !removed.has(id));
+  }
+  return removed.size;
 }
