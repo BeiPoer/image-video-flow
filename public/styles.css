@@ -777,6 +777,36 @@ select:focus-visible {
   padding: 24px 0;
 }
 
+[data-opening-project] #homePage,
+html:not([data-opening-project]) #projectLoading {
+  display: none;
+}
+
+.project-loading-panel {
+  padding: clamp(18px, 3vw, 32px);
+  border: 1px solid var(--line);
+  border-top: 2px solid var(--accent);
+  border-radius: var(--radius-lg);
+  background: var(--paper);
+  box-shadow: var(--shadow-sm);
+}
+
+#projectLoadingStatus {
+  margin: 0 0 18px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.project-loading-cards {
+  height: 176px;
+  border-radius: var(--radius-md);
+  background: repeating-linear-gradient(90deg, var(--bg-elevated) 0 144px, transparent 144px 160px);
+}
+
+#retryProjectLoad:not([hidden]) + .project-loading-cards {
+  display: none;
+}
+
 .project-home button:focus-visible {
   outline: 2.5px solid rgba(79, 70, 229, 0.5);
   outline-offset: 3px;

@@ -6,6 +6,30 @@ import {startWorkflowServer,png} from './fixtures/workflow-server.js';
 import {retentionMs} from '../media-retention.js';
 import {createStateStore} from '../state-store.js';
 
+test('project bootstrap limits workspace data while keeping the switcher, shared uploads and missing-project fallback', async t => {
+  const app = await startWorkflowServer({
+    projects: [{ id:'a', name:'甲', canvas:{ assetIds:['shared'] } }, { id:'b', name:'乙', canvas:{ assetIds:['b1'] } }],
+    assets: [{id:'shared',kind:'image'}, {id:'a1',projectId:'a',kind:'image'}, {id:'b1',projectId:'b',kind:'image'}],
+    shots: [{ id:'sa', projectId:'a' }, {id:'sb',projectId:'b'}],
+    tasks: [{ id:'ta', shotId:'sa', status:'completed' }, { id:'tb', shotId:'sb', status:'completed', prompt:'其他项目'.repeat(5000) }],
+    results: [{id:'ra',taskId:'ta',kind:'video'},{id:'rb',shotId:'sb',kind:'image'}],
+  });
+  t.after(app.stop);
+  const get = async query => (await app.fetch(app.base + '/api/bootstrap' + query)).json();
+  const view = await get('?projectId=a');
+  assert.equal(view.projectScope, 'a');
+  assert.deepEqual(view.projects[0].canvas.assetIds, ['shared']);
+  assert.deepEqual(view.projects[1], {id:'b',name:'乙'});
+  assert.deepEqual(view.assets.map(asset => asset.id), ['shared','a1']);
+  assert.deepEqual(view.shots.map(shot => shot.id), ['sa']);
+  assert.deepEqual(view.tasks.map(task => task.id), ['ta']);
+  assert.deepEqual(view.results.map(result => result.id), ['ra']);
+  const all = await get('');
+  assert.ok(JSON.stringify(view).length < JSON.stringify(all).length / 3);
+  assert.equal(all.tasks.length, 2);
+  assert.deepEqual(await get('?projectId=gone'), all);
+});
+
 test('bootstrap stays private and small; public read-only media preserves bytes, ranges and expiry checks',async t=>{
   const bytes=Buffer.alloc(2*1024*1024,123),source='data:image/png;base64,'+bytes.toString('base64'),createdAt=new Date().toISOString();
   const svg='<svg xmlns="http://www.w3.org/2000/svg"><text>demo</text></svg>';

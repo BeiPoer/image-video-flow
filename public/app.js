@@ -47,6 +47,9 @@ function taskTime(task) { return new Date(task.completedAt || task.createdAt).to
 async function request(path, { readStream = false, ...options } = {}) {
   const response = await fetch(path, { ...options, headers:{ 'content-type':'application/json', ...(options.headers || {}) } });
   if (readStream && response.ok && response.headers.get('content-type')?.includes('application/x-ndjson')) return response.body;
+  return readResponse(response);
+}
+async function readResponse(response) {
   let payload;
   try { payload = await response.json(); } catch { throw new Error('服务响应异常，请检查后端是否运行'); }
   if(response.status===401){redirectToLogin();throw new Error('登录已过期，请重新输入访问密码');}
@@ -442,8 +445,14 @@ function renderVideoResults() {
   const alerts = tasks.filter(task => (watchedVideoTaskIds.has(task.id) && ['failed','unknown'].includes(task.status)) || (task.status === 'unknown' && task.remoteTaskId));
   $('#videoTaskAlerts').hidden = !alerts.length;
   setStableMarkup($('#videoTaskAlerts'), alerts.length ? '<b>本次任务提醒</b>' + alerts.map(task => `<div class="video-task-alert"><strong>${task.status === 'unknown' ? '视频状态待核实' : '视频生成失败'}</strong><time>${esc(taskTime(task))}</time><p>${esc(task.error || '请打开任务记录查看详情')}${task.status === 'unknown' ? '；请先核实上游状态，避免重复提交计费。' : ''}</p><small>${esc(task.prompt)}</small>${verifyVideoTaskButton(task) ? `<div class="video-task-alert-actions">${verifyVideoTaskButton(task)}</div>` : ''}</div>`).join('') + '<button type="button" class="outline-button" id="viewVideoTaskHistory">查看任务记录</button>' : '');
+  const resultsByTask = new Map();
+  for (const result of state.results) {
+    if (!resultsByTask.has(result.taskId)) resultsByTask.set(result.taskId, result);
+  }
+  const videos = projectVideos(state, projectId);
+  const videoIds = new Set(videos.map(item => item.id));
   const cards=tasks.filter(task=>['completed','queued','running'].includes(task.status)).flatMap(task=>{
-    const result=state.results.find(item=>item.taskId===task.id);
+    const result=resultsByTask.get(task.id);
     if(task.status==='completed'&&!result)return [];
     const done=task.status==='completed',title=done?([numberedLabel(result),result.name||'视频结果'].filter(Boolean).join(' · ')):task.status==='queued'?'视频排队中':'视频生成中';
     const progress=Number.isFinite(task.progress)?Math.floor(Math.max(0,Math.min(100,task.progress))):null;
@@ -452,14 +461,14 @@ function renderVideoResults() {
     const frame=done?preview(result):'<div class="video-pending-art"><span class="video-pending-icon" aria-hidden="true">▷</span><span class="video-pending-spinner" aria-hidden="true"></span><strong>'+title+'</strong><div class="video-progress"><progress max="100" '+(progress===null?'':'value="'+progress+'" ')+'aria-label="视频生成进度"></progress><span>'+progressLabel+'</span></div><small>'+progressHint+'</small></div>';
     const details=[task.params?.duration?task.params.duration+' 秒':'',task.params?.ratio||task.params?.videoSize||'',task.params?.resolution||''].filter(Boolean).join(' · ');
     const verifyButton = done ? '' : verifyVideoTaskButton(task);
-    return [{id:task.id,html:'<div class="video-result-frame" '+(done&&!result.deletedAt?'data-agent-locate="'+esc(result.id)+'" draggable="true" data-drag-image="'+esc(result.id)+'" ':'')+'aria-label="'+esc(title)+'">'+frame+'</div><div class="video-result-info"><div class="video-result-heading"><b title="'+esc(title)+'">'+esc(title)+'</b><span class="video-state '+(done?'done':'working')+'">'+(done?(result.deletedAt?'已删除':'已完成'):'处理中')+'</span></div><p class="video-result-prompt" title="'+esc(task.prompt)+'">'+esc(task.prompt)+'</p><div class="video-result-meta"><span>'+esc(details)+'</span><time>'+esc(new Date(task.createdAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))+'</time></div></div>'+'<div class="video-card-actions">'+(done?reuseGenerationButton(result):verifyButton)+(done&&!result.deletedAt&&projectVideos(state,projectId).some(item=>item.id===result.id)?'<button type="button" class="outline-button" data-confirm-video="'+esc(result.id)+'">＋ 加入确认区</button>':'<small>'+(result?.deletedAt?'资源已删除':'完成后自动加入视频确认区')+'</small>')+'</div>'}];
+    return [{id:task.id,html:'<div class="video-result-frame" '+(done&&!result.deletedAt?'data-agent-locate="'+esc(result.id)+'" draggable="true" data-drag-image="'+esc(result.id)+'" ':'')+'aria-label="'+esc(title)+'">'+frame+'</div><div class="video-result-info"><div class="video-result-heading"><b title="'+esc(title)+'">'+esc(title)+'</b><span class="video-state '+(done?'done':'working')+'">'+(done?(result.deletedAt?'已删除':'已完成'):'处理中')+'</span></div><p class="video-result-prompt" title="'+esc(task.prompt)+'">'+esc(task.prompt)+'</p><div class="video-result-meta"><span>'+esc(details)+'</span><time>'+esc(new Date(task.createdAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}))+'</time></div></div>'+'<div class="video-card-actions">'+(done?reuseGenerationButton(result):verifyButton)+(done&&!result.deletedAt&&videoIds.has(result.id)?'<button type="button" class="outline-button" data-confirm-video="'+esc(result.id)+'">＋ 加入确认区</button>':'<small>'+(result?.deletedAt?'资源已删除':'完成后自动加入视频确认区')+'</small>')+'</div>'}];
   });
   renderVideoCards($('#videoResults'),cards);
-  renderConfirmedVideos();
+  renderConfirmedVideos(videos);
 }
 const videoConfirmationWrites=new Set(),videoDownloads=new Set();
-function renderConfirmedVideos() {
-  const results=projectVideos(state,projectId).filter(result=>result.videoConfirmed!==false);
+function renderConfirmedVideos(videos = projectVideos(state,projectId)) {
+  const results=videos.filter(result=>result.videoConfirmed!==false);
   $('#confirmedVideoCount').textContent=results.length+' 个';
   $('#confirmedVideosEmpty').hidden=results.length>0;
   renderVideoCards($('#confirmedVideos'),results.map(result=>({id:result.id,html:'<div class="video-result-frame"'+(result.deletedAt?'':' draggable="true" data-drag-image="'+esc(result.id)+'" data-agent-locate="'+esc(result.id)+'"')+'>'+preview(result)+'</div><div class="confirmed-video-info"><b>'+numberBadge(result)+esc(result.name)+'</b><p title="'+esc(result.prompt||'')+'">'+esc(result.prompt||'')+'</p></div><div class="video-card-actions">'+reuseGenerationButton(result)+'<button type="button" class="primary-button" data-download-video="'+esc(result.id)+'" '+(result.deletedAt?'disabled':'')+'>↓ 下载视频</button><button type="button" class="outline-button" data-unconfirm-video="'+esc(result.id)+'">移除</button></div>'})));
@@ -509,8 +518,10 @@ async function verifyVideoTask(taskId) {
   }
 }
 function renderTasks() {
-  const tasks = state.tasks.filter(task => state.shots.some(shot => shot.projectId === projectId && shot.id === task.shotId));
+  const shotIds = new Set(state.shots.filter(shot => shot.projectId === projectId).map(shot => shot.id));
+  const tasks = state.tasks.filter(task => shotIds.has(task.shotId));
   $('#runningCount').textContent = String(tasks.filter(task => ['queued','running'].includes(task.status)).length);
+  if ($('#taskDrawer').hidden) return;
   setStableMarkup($('#taskList'), tasks.length ? tasks.map(task => {
     const verifyButton = verifyVideoTaskButton(task);
     return `<article class="task-item"><div><b>${task.kind === 'image' ? '图片生成' : '视频生成'}</b><span class="task-status ${task.status}">${taskLabels[task.status] || esc(task.status)}</span></div><p>${esc(task.prompt)}</p><small>${new Date(task.createdAt).toLocaleString('zh-CN')} · ${esc(task.model || '')}</small>${task.estimatedCost != null ? `<small>预估费用：¥${generationConfig.formatPrice(task.estimatedCost)}</small>` : ''}${task.error ? `<p class="error-message">${esc(task.error)}</p>` : ''}${task.remoteTaskId ? `<small>上游任务：${esc(task.remoteTaskId)}</small>` : ''}${verifyButton ? `<div class="task-item-actions">${verifyButton}</div>` : ''}</article>`;
@@ -533,17 +544,38 @@ function render() {
   $('#videoModelLabel').textContent = state.models.seedance || '视频模型未设置';
 }
 
+async function bootstrap(id) {
+  const path = '/api/bootstrap' + (id ? '?projectId=' + encodeURIComponent(id) : '');
+  const initial = window.initialBootstrap;
+  delete window.initialBootstrap;
+  if (initial?.path === path) {
+    const response = await initial.response;
+    if (response) return readResponse(response);
+  }
+  return request(path);
+}
+function applyBootstrap(data) {
+  Object.assign(state, { projectScope: null }, data);
+  for (const project of state.projects) if (localCanvases.has(project.id)) project.canvas = structuredClone(localCanvases.get(project.id));
+}
 async function refresh() {
   clearTimeout(refreshTimer);
-  const version=++refreshVersion;
-  const data = await request('/api/bootstrap');
-  if (version!==refreshVersion) return;
-  Object.assign(state, data);
-  for (const project of state.projects) if (localCanvases.has(project.id)) project.canvas = structuredClone(localCanvases.get(project.id));
-  if(!routeReady){routeReady=true;const requested=routeProject();projectId=state.projects.some(project=>project.id===requested)?requested:null;if(requested&&!projectId){setRoute(null,true);showToast('项目不存在，已返回首页');}if(projectId)loadWorkspaceDraft();}
+  const version = ++refreshVersion;
+  const requested = routeReady ? projectId : routeProject();
+  const data = await bootstrap(requested);
+  if (version !== refreshVersion) return;
+  if (requested !== (routeReady ? projectId : routeProject())) return refresh();
+  applyBootstrap(data);
+  if (!routeReady) {
+    routeReady = true;
+    projectId = state.projects.some(project => project.id === requested) ? requested : null;
+    if (requested && !projectId) { setRoute(null,true); showToast('项目不存在，已返回首页'); }
+    if (projectId) loadWorkspaceDraft();
+  }
   if(projectId&&!currentProject()){projectId=null;setRoute(null,true);}
   restoreProjectSelections();
   render();
+  document.documentElement?.removeAttribute('data-opening-project');
   scheduleRefresh();
 }
 function restoreProjectSelections() {
@@ -622,11 +654,21 @@ async function setProject(id,fromHistory=false) {
   try {
     if(id&&!state.projects.some(project=>project.id===id)){showToast('项目不存在');id=null;}
     await saveProjectMaterials();if(version!==navigationVersion)return;
+    if (state.projectScope && state.projectScope !== id) {
+      const data = await bootstrap(id);
+      if (version !== navigationVersion) return;
+      if (id && !data.projects.some(project => project.id === id)) {
+        id = null;
+        showToast('项目不存在，已返回首页');
+      }
+      applyBootstrap(data);
+    }
+    refreshVersion++;
     rememberWorkspaceDraft();projectId=id;prepIds=[];confirmedIds=[];selectedImageIds=[];
     loadWorkspaceDraft();restoreProjectSelections();$('#taskDrawer').hidden=true;
     if(!fromHistory)setRoute(id);else if(!id)setRoute(null,true);
-    render();window.scrollTo?.({top:0,behavior:'instant'});
-  }catch(error){$('#projectSelect').value=projectId||'';if(fromHistory)setRoute(projectId,true);showToast(error.message);}
+    render();scheduleRefresh();window.scrollTo?.({top:0,behavior:'instant'});
+  }catch(error){if(version!==navigationVersion)return;$('#projectSelect').value=projectId||'';if(fromHistory)setRoute(projectId,true);showToast(error.message);}
 }
 $('#homeProjectGrid').addEventListener('click', async event => {
   const button = event.target.closest('[data-delete-project]');
@@ -652,8 +694,8 @@ $('#homeProjectGrid').addEventListener('click', async event => {
   }
 });
 $('#backHomeButton').addEventListener('click',()=>setProject(null));
-$('#homeLink').addEventListener('click',event=>{event.preventDefault();void setProject(null);});
-window.addEventListener('hashchange',()=>{if(routeReady)void setProject(routeProject(),true);});
+$('#homeLink').addEventListener('click',event=>{if(routeReady){event.preventDefault();void setProject(null);}});
+window.addEventListener('hashchange',()=>{if(routeReady)void setProject(routeProject(),true);else void openInitialRoute();});
 $('#projectSelect').addEventListener('change', event => setProject(event.target.value));
 $('#historyButton').addEventListener('click', () => { $('#taskDrawer').hidden = false; renderTasks(); });
 $('#closeTaskDrawer').addEventListener('click', () => { $('#taskDrawer').hidden = true; });
@@ -860,4 +902,20 @@ const projectAgentPanel = document.getElementById?.('projectAgent') ? bindProjec
 }) : null;
 renderImageRatios();
 bindSettings({ $, request, state, showToast, render, updateMode:()=>{updateVideoMode();projectAgentPanel?.refresh();} });
-refresh().catch(error => {$('#homeLoading').textContent='项目读取失败，请刷新重试。';showToast(error.message);});
+async function openInitialRoute() {
+  const requested = routeProject();
+  document.documentElement?.toggleAttribute('data-opening-project', Boolean(requested));
+  $('#retryProjectLoad').hidden = true;
+  $('#projectLoadingStatus').textContent = '正在打开项目…';
+  try {
+    await refresh();
+  } catch (error) {
+    if (requested !== routeProject()) return;
+    $('#projectLoadingStatus').textContent = '项目读取失败，请重试。';
+    $('#retryProjectLoad').hidden = false;
+    $('#homeLoading').textContent = '项目读取失败，请刷新重试。';
+    showToast(error.message);
+  }
+}
+$('#retryProjectLoad').addEventListener('click', openInitialRoute);
+void openInitialRoute();

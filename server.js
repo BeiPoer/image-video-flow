@@ -370,6 +370,29 @@ async function recoverTasks() {
     else startTask(task, state, savedConfig);
   }
 }
+function bootstrapData(state, requestedId) {
+  const project = requestedId && state.projects.find(item => item.id === requestedId);
+  let { projects, shots, tasks, assets, results } = state;
+  if (project) {
+    // The project switcher only needs names and IDs for the other workspaces.
+    projects = projects.map(item => item === project ? item : { id: item.id, name: item.name });
+    shots = shots.filter(shot => shot.projectId === project.id);
+    const shotIds = new Set(shots.map(shot => shot.id));
+    tasks = tasks.filter(task => shotIds.has(task.shotId));
+    const taskIds = new Set(tasks.map(task => task.id));
+    results = results.filter(item => item.shotId ? shotIds.has(item.shotId) : taskIds.has(item.taskId));
+    assets = assets.filter(item => !item.projectId || item.projectId === project.id);
+  }
+  const config = modelSettings.current();
+  return {
+    projectScope: project?.id ?? null, projects, shots,
+    assets: assets.map(publicMedia), results: results.map(publicMedia), tasks: tasks.map(publicTask),
+    providers: { openai: configured('openai', config) ? 'configured' : 'demo', seedance: configured('seedance', config) ? 'configured' : 'demo' },
+    models: { openai: config.OPENAI_IMAGE_MODEL, seedance: config.SEEDANCE_MODEL },
+    generation: generationConfig.settings(config), imageMaxCount: Number(config.OPENAI_IMAGE_MAX_COUNT),
+    videoApiType: config.VIDEO_API_TYPE, publicAssetBaseUrl: config.PUBLIC_ASSET_BASE_URL, cloudMediaEnabled: cosStorage.enabled,
+  };
+}
 function publicMedia(record) {
   const preview = !mediaExpired(record) && record.dataUrl && ['image','video'].includes(record.kind) ? {thumbnailUrl:'/api/thumbnails/'+encodeURIComponent(record.id)} : {};
   if (!record.dataUrl?.startsWith('data:')) return {...record,...preview};
@@ -586,7 +609,7 @@ async function api(req, res, pathname, url) {
     }catch(err){if(res.headersSent)res.destroy();else error(res,err.message || '视频下载失败',err.status || 502);}
     return;
   }
-  if (req.method === 'GET' && pathname === '/api/bootstrap') return send(res, 200, { projects: state.projects, shots: state.shots, assets:state.assets.map(publicMedia), results:state.results.map(publicMedia), tasks:state.tasks.map(publicTask), providers: { openai: configured('openai') ? 'configured' : 'demo', seedance: configured('seedance') ? 'configured' : 'demo' }, models: { openai: modelSettings.current().OPENAI_IMAGE_MODEL, seedance: modelSettings.current().SEEDANCE_MODEL }, generation: generationConfig.settings(modelSettings.current()), imageMaxCount: Number(modelSettings.current().OPENAI_IMAGE_MAX_COUNT), videoApiType: modelSettings.current().VIDEO_API_TYPE, publicAssetBaseUrl: modelSettings.current().PUBLIC_ASSET_BASE_URL, cloudMediaEnabled: cosStorage.enabled });
+  if (req.method === 'GET' && pathname === '/api/bootstrap') return send(res, 200, bootstrapData(state, url.searchParams.get('projectId')));
   if (req.method === 'PATCH' && pathname.startsWith('/api/projects/')) {
     const project = state.projects.find(item => item.id === pathname.split('/').pop());
     if (!project) return error(res, '找不到画布', 404);

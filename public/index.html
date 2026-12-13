@@ -5,11 +5,33 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#f3f5f9" />
   <title>AI Media Flow · 项目首页</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" />
+  <script>
+    // Start the route's request before stylesheets and the module graph arrive.
+    (() => {
+      const match = /^#\/project\/([^/]+)$/.exec(location.hash);
+      let id = '';
+      if (match) {
+        try { id = decodeURIComponent(match[1]); } catch { return; }
+        document.documentElement.setAttribute('data-opening-project', '');
+        document.title = '正在打开项目 · AI Media Flow';
+      }
+      const path = '/api/bootstrap' + (id ? '?projectId=' + encodeURIComponent(id) : '');
+      window.initialBootstrap = { path, response: fetch(path).catch(() => null) };
+    })();
+  </script>
   <link rel="stylesheet" href="/styles.css" />
   <link rel="stylesheet" href="/project-agent.css" />
+  <link rel="modulepreload" href="/app.js" />
+  <link rel="modulepreload" href="/project-agent.js" />
+  <link rel="modulepreload" href="/settings.js" />
+  <link rel="modulepreload" href="/generation-config.js" />
+  <link rel="modulepreload" href="/response-lines.js" />
+  <link rel="modulepreload" href="/image-sizes.js" />
+  <link rel="modulepreload" href="/video-confirmation.js" />
+  <link rel="modulepreload" href="/stable-render.js" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" />
 </head>
 <body>
   <header class="topbar">
@@ -21,9 +43,16 @@
     <div class="topbar-actions"><span id="providerStatus" class="provider-status"></span><button id="historyButton" class="topbar-button" type="button" hidden>任务 <span id="runningCount">0</span></button><button id="agentToggle" class="topbar-button" type="button" aria-controls="projectAgent" aria-expanded="false" hidden>创作助手</button><button id="settingsButton" class="topbar-button" type="button">模型设置</button><button id="logoutButton" class="topbar-button" type="button">退出登录</button></div>
   </header>
 
+  <div id="projectLoading" class="workflow-page">
+    <div class="project-loading-panel">
+      <p id="projectLoadingStatus" role="status">正在打开项目…</p>
+      <button id="retryProjectLoad" class="outline-button" type="button" hidden>重新加载</button>
+      <div class="project-loading-cards" aria-hidden="true"></div>
+    </div>
+  </div>
   <main id="homePage" class="project-home">
     <section class="home-heading"><div><p class="eyebrow">YOUR CREATIVE PROJECTS</p><h1>你的创作项目</h1><p>从一个项目开始，让素材、图片和视频各归其位。</p></div><button id="homeNewProjectButton" class="primary-button large" type="button">＋ 新建项目</button></section>
-    <div class="home-list-heading"><h2>全部项目 <span id="homeProjectCount">0</span></h2><span>点击项目，继续创作</span></div>
+    <div class="home-list-heading"><h2>全部项目 <span id="homeProjectCount">–</span></h2><span>点击项目，继续创作</span></div>
     <p id="homeLoading" class="home-loading" role="status">正在读取项目…</p>
     <div id="homeEmpty" class="home-empty" hidden><span aria-hidden="true">✦</span><h2>创建你的第一个项目</h2><p>把一次创作的素材、提示词和生成结果放在一起。</p><button id="emptyNewProjectButton" class="primary-button" type="button">＋ 创建项目</button></div>
     <div id="homeProjectGrid" class="home-project-grid"></div>
