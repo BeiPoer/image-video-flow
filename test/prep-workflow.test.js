@@ -91,6 +91,11 @@ test('two material rows support zero/multiple references, preserve drafts during
   assert.equal(videoBody.videoMedia.firstImageId,'r1');assert.equal(videoBody.videoMedia.lastImageId,'a1');
   node('clearVideoReferences').handlers.click();assert.equal(vm.runInContext('selectedImageIds.length',context),0);
   assert.equal(vm.runInContext('confirmedIds.length',context),2);
+  const previews=new Set();
+  context.URL={
+    createObjectURL(file){const url='blob:'+file.name;previews.add(url);return url;},
+    revokeObjectURL(url){previews.delete(url);}
+  };
   context.FileReader=class {
     readAsDataURL(file){
       if(file.name==='broken.png')return this.onerror();
@@ -120,7 +125,28 @@ test('two material rows support zero/multiple references, preserve drafts during
   assert.equal(localVideo.fixedMentions,true);
   node('clearVideoReferences').handlers.click();
   node('videoFrameMode').value='reference';
-  await dropFiles('videoReferenceZone','one.png','two.png');
+  assert.equal(previews.size,0,'failed and excess uploads must release previews');
+  const originalFetch=context.fetch;
+  const first=Promise.withResolvers(),second=Promise.withResolvers();
+  context.fetch=async (path,options)=>{
+    if(path==='/api/assets')await (JSON.parse(options.body).name==='one.png'?first:second).promise;
+    return originalFetch(path,options);
+  };
+  const uploading=dropFiles('videoReferenceZone','one.png','two.png');
+  assert.match(node('videoPicker').innerHTML,/blob:one.png.*blob:two.png/);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(node('videoPicker').innerHTML,/上传中.*等待上传/);
+  assert.equal(node('generateVideoButton').disabled,true);
+  first.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  await vm.runInContext('refresh()',context);
+  assert.match(node('videoPicker').innerHTML,/data-preview-image="local-one.png".*blob:two.png.*上传中/);
+  assert.deepEqual([...previews],['blob:two.png']);
+  second.resolve();
+  await uploading;
+  assert.equal(previews.size,0);
+  assert.doesNotMatch(node('videoPicker').innerHTML,/上传中|等待上传|blob:/);
+  context.fetch=originalFetch;
   await dropFiles('imageReferenceZone','edit.png');
   await vm.runInContext('generateVideo()',context);
   assert.deepEqual(calls.filter(c=>c.path==='/api/tasks').at(-1).body.videoMedia.referenceImageIds,['local-one.png','local-two.png']);

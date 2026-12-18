@@ -28,7 +28,7 @@ let refreshVersion = 0;
 let toastTimer;
 let uploadCount = 0;
 let videoUploadQueue = Promise.resolve();
-let videoUploadProject = null;
+const pendingVideoUploads = new Set();
 let previewImageId = null;
 
 let submittingVideo = false;
@@ -428,13 +428,23 @@ function renderConfirmed() {
   $('#confirmedCount').textContent = `${records.length} 张`;
   setStableMarkup($('#confirmedGrid'), records.length ? records.map(item => imageCard(item)).join('') : '<div class="empty-confirmed"><span>▧</span><p>还没有确认素材</p><small>从上方图片卡片加入</small></div>');
 }
+function videoUploadThumbnail(upload) {
+  const name = esc(upload.file.name || '图片');
+  upload.preview ??= URL.createObjectURL(upload.file);
+  const status = upload.active ? '<i aria-hidden="true"></i>上传中' : '等待上传';
+  return `<div class="reference-image reference-upload" title="${name}"><img src="${esc(upload.preview)}" alt="" draggable="false"><span>${status}</span><small>${name}</small></div>`;
+}
 function renderVideo() {
   selectedImageIds=selectedImageIds.filter(id=>confirmedIds.includes(id)&&media(id)&&!media(id).deletedAt);
   const selected = selectedImageIds.map(media);
-  setStableMarkup($('#videoPicker'),selected.length?selectedImageIds.map((id,index)=>referenceThumbnail(id,index,true)).join(''):'<div class="reference-drop-empty"><span>＋</span><b>从文件夹或素材确认区拖入图片</b><small>本地图片会自动加入素材确认区，点击缩略图可预览大图</small></div>');
+  const pending = [...pendingVideoUploads].filter(item => item.project === projectId)
+    .slice(0, Math.max(0, videoReferenceLimit() - selected.length));
+  const thumbnails = selectedImageIds.map((id,index)=>referenceThumbnail(id,index,true)).join('')
+    + pending.map(videoUploadThumbnail).join('');
+  setStableMarkup($('#videoPicker'), thumbnails || '<div class="reference-drop-empty"><span>＋</span><b>从文件夹或素材确认区拖入图片</b><small>本地图片会自动加入素材确认区，点击缩略图可预览大图</small></div>');
   videoMentions.refresh();
-  $('#videoReferenceCount').textContent = videoUploadProject && videoUploadProject === projectId
-    ? '正在导入视频参考图…'
+  $('#videoReferenceCount').textContent = pending.length
+    ? `已添加 ${selected.length} 张，正在导入 ${pending.length} 张`
     : selected.length ? '已添加 '+selected.length+' 张参考图' : '尚未添加参考图';
   $('#clearVideoReferences').disabled=!selected.length;
   $('#videoSelectionHint').textContent = selected.length ? `已选 ${selected.length} 个素材：${selected.map(item => item.name).join('、')}` : '尚未选择视频素材';
@@ -821,6 +831,21 @@ async function generateVideo() {
   try { const shot = await createShot('video', prompt); const task = await post('/api/tasks', { ...body, shotId:shot.id }); watchedVideoTaskIds.add(task.id); state.shots.unshift(shot); state.tasks.unshift(task); await refresh(); showToast('视频任务已提交，结果会出现在下方'); }
   catch (error) { $('#videoError').textContent = error.message; $('#videoError').hidden = false; } finally { submittingVideo = false; renderVideo(); $('#generateVideoButton').textContent = '▷ 提交视频任务'; }
 }
+async function uploadImage(file, project) {
+  const dataUrl = await new Promise((resolve,reject) => {
+    const reader = new FileReader();
+    reader.onload=()=>resolve(reader.result);
+    reader.onerror=()=>reject(new Error('无法读取文件'));
+    reader.readAsDataURL(file);
+  });
+  return post('/api/assets', { projectId:project, name:file.name || '粘贴素材', kind:'image', mime:file.type, dataUrl });
+}
+
+function finishVideoUpload(item) {
+  pendingVideoUploads.delete(item);
+  if (item.preview) URL.revokeObjectURL(item.preview);
+}
+
 async function uploadFiles(files, destination = 'materials') {
   if(!projectId)return showToast('请先打开或新建项目，再上传图片');
   const project = projectId;
@@ -830,52 +855,61 @@ async function uploadFiles(files, destination = 'materials') {
   if (forVideo && selectedImageIds.length >= videoReferenceLimit()) {
     return showToast('当前视频模式最多添加 '+videoReferenceLimit()+' 张参考图，请先取消已有引用');
   }
-  const videoImages = [];
-  if (forVideo) videoUploadProject = project;
-  uploadCount += accepted.length;
-  render();
+  const batch = accepted.map(file => ({file, project}));
+  let previous, release;
+  if (forVideo) {
+    // Show queued drops immediately, but keep first and last frames in drop order.
+    for (const item of batch) pendingVideoUploads.add(item);
+    previous = videoUploadQueue;
+    videoUploadQueue = new Promise(resolve => { release = resolve; });
+  }
+  uploadCount += batch.length;
   try {
-    for (const file of accepted) {
+    render();
+    if (forVideo) await previous;
+    for (const item of batch) {
       if (forVideo) {
         if (project !== projectId) break;
-        if (selectedImageIds.length + videoImages.length >= videoReferenceLimit()) {
+        if (selectedImageIds.length >= videoReferenceLimit()) {
           showToast('当前视频模式最多添加 '+videoReferenceLimit()+' 张参考图，已跳过超出的图片');
           break;
         }
+        item.active = true;
+        renderVideo();
       }
       try {
-        const dataUrl = await new Promise((resolve,reject) => {
-          const reader = new FileReader();
-          reader.onload=()=>resolve(reader.result);
-          reader.onerror=()=>reject(new Error('无法读取文件'));
-          reader.readAsDataURL(file);
-        });
-        const asset = await post('/api/assets', { projectId:project, name:file.name || '粘贴素材', kind:'image', mime:file.type, dataUrl });
+        const asset = await uploadImage(item.file, project);
         if (asset.kind !== 'image' || project !== projectId) continue;
-        if (forVideo) videoImages.push(asset);
-        else {
-          state.assets.unshift(asset);
+        if (!media(asset.id)) state.assets.unshift(asset);
+        if (forVideo) {
+          if (selectedImageIds.length >= videoReferenceLimit()) {
+            showToast('参考图已满，多出的图片已保留在上传素材中');
+            continue;
+          }
+          if (!confirmedIds.includes(asset.id)) confirmedIds.push(asset.id);
+          if (!selectedImageIds.includes(asset.id)) selectedImageIds.push(asset.id);
+          saveProjectMaterials().catch(error => showToast('确认素材未保存：' + error.message));
+        } else {
           renderPrep();
           if (destination === 'image') addImageReference(asset.id);
         }
-      } catch (error) { showToast(`导入 ${file.name || '素材'} 失败：${error.message}`); }
-    }
-    if (project === projectId && videoImages.length) {
-      // Polling can bring uploaded assets into state while the rest of the batch is still uploading.
-      const available = Math.max(0,videoReferenceLimit() - selectedImageIds.length);
-      const added = videoImages.slice(0,available);
-      if (added.length < videoImages.length) showToast('参考图已满，多出的图片已保留在上传素材中');
-      for (const asset of added) {
-        if (!media(asset.id)) state.assets.unshift(asset);
-        confirmedIds.push(asset.id);
-        selectedImageIds.push(asset.id);
+      } catch (error) { showToast(`导入 ${item.file.name || '素材'} 失败：${error.message}`); }
+      finally {
+        if (forVideo) {
+          finishVideoUpload(item);
+          renderConfirmed();
+          renderVideo();
+        }
       }
-      if (added.length) await saveProjectMaterials();
     }
+    if (forVideo) await projectSaveQueue.catch(() => {});
     await refresh();
   } finally {
-    if (forVideo) videoUploadProject = null;
-    uploadCount = Math.max(0, uploadCount - accepted.length);
+    if (forVideo) {
+      for (const item of batch) if (pendingVideoUploads.has(item)) finishVideoUpload(item);
+      release();
+    }
+    uploadCount = Math.max(0, uploadCount - batch.length);
     render();
   }
 }
@@ -918,15 +952,7 @@ window.addEventListener('drop',event=>{
   }
   const files=[...(event.dataTransfer?.files||[])];if(!files.length)return;
   event.preventDefault();
-  if (onVideo) {
-    // Keep separate drops in order even when the first frame uploads slowly.
-    const project = projectId;
-    videoUploadQueue = videoUploadQueue.then(() => {
-      if (project === projectId) return uploadFiles(files,'video');
-    }).catch(error=>showToast(error.message));
-    return videoUploadQueue;
-  }
-  return uploadFiles(files,onReference?'image':'materials').catch(error=>showToast(error.message));
+  return uploadFiles(files,onVideo?'video':onReference?'image':'materials').catch(error=>showToast(error.message));
 });
 function agentAssets() {
   const shots = new Set(state.shots.filter(shot => shot.projectId === projectId).map(shot => shot.id));

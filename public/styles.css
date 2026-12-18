@@ -1650,6 +1650,42 @@ html:not([data-opening-project]) #projectLoading {
   font-size: 14px;
 }
 
+.reference-upload {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  background: var(--accent-soft);
+}
+
+.reference-upload > img,
+.reference-upload > span {
+  grid-area: 1 / 1;
+}
+
+.reference-upload > span {
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: white;
+  background: rgba(17, 24, 39, 0.54);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.reference-upload i {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  border-top-color: white;
+  animation: image-task-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reference-upload i { animation: none; }
+}
+
 .reference-number {
   position: absolute;
   left: 5px;
