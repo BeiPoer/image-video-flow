@@ -28,7 +28,7 @@ let refreshVersion = 0;
 let toastTimer;
 let uploadCount = 0;
 let videoUploadQueue = Promise.resolve();
-const pendingVideoUploads = new Set();
+const pendingUploads = new Set();
 let previewImageId = null;
 
 let submittingVideo = false;
@@ -227,7 +227,11 @@ function deletedImageCard(item,confirmed=false) {
   return '<article class="material-thumb" data-image-id="'+esc(item.id)+'"><div class="material-thumb-picture">'+preview(item)+'<button type="button" class="material-remove" data-action="'+(confirmed?'remove-confirm':'remove-prep')+'" aria-label="移除占位'+esc(item.name)+'">×</button>'+reuseGenerationButton(item)+'</div><span class="material-name">'+numberBadge(item)+esc(item.name)+'</span><small>资源已删除，不可作为参考图</small></article>';
 }
 function renderImageReferences() {
-  setStableMarkup($('#imageReferenceTray'),imageReferenceIds.length?imageReferenceIds.map((id,index)=>referenceThumbnail(id,index)).join(''):'<div class="reference-drop-empty"><span>＋</span><b>将上方素材拖到这里作为参考图</b><small>也可直接拖入本地图片，或使用素材下方的“添加参考”</small></div>');
+  const pending = pendingReferences('image', 8 - imageReferenceIds.length);
+  const thumbnails = imageReferenceIds.map((id,index)=>referenceThumbnail(id,index)).join('')
+    + pending.map(uploadThumbnail).join('');
+  setStableMarkup($('#imageReferenceTray'), thumbnails || '<div class="reference-drop-empty"><span>＋</span><b>将上方素材拖到这里作为参考图</b><small>也可直接拖入本地图片，或使用素材下方的“添加参考”</small></div>');
+  if (pending.length) $('#imageSelectionHint').textContent = `已添加 ${imageReferenceIds.length} / 8 张参考图，正在导入 ${pending.length} 张`;
   imageMentions.refresh();
 }
 function bindPromptMentions(id,getReferences) {
@@ -381,11 +385,12 @@ function renderPrep() {
   // Keep a task's place in the row when it becomes an image, even if tasks finish out of order.
   const orderTime=item=>taskMap.get(item.taskId)?.createdAt || item.createdAt || '';
   generated.sort((a,b)=>orderTime(b).localeCompare(orderTime(a)) || (b.taskId||b.id).localeCompare(a.taskId||a.id));
-  for(const [id,list,label] of [['uploadedMaterials',uploaded,'随时 Ctrl+V 粘贴，或点击“上传图片”'],['generatedMaterials',generated,'生成完成的图片会出现在这里']]){
-    const html=list.length?list.map(prepThumbnail).join(''):'<div class="material-strip-empty">'+label+'</div>';
-    setStableMarkup($('#'+id),html);
-  }
-  $('#uploadedCount').textContent=uploaded.length;$('#generatedCount').textContent=active.length?`${generated.length} · ${active.reduce((sum,task)=>sum+(task.params?.n??1),0)} 张生成中`:generated.length;
+  const pending = [...pendingUploads].filter(item => item.project === projectId && (item.destination !== 'video' || item.active));
+  const uploads = pending.map(item => uploadThumbnail(item, 'materials')).join('') + uploaded.map(prepThumbnail).join('');
+  setStableMarkup($('#uploadedMaterials'), uploads || '<div class="material-strip-empty">随时 Ctrl+V 粘贴，或点击“上传图片”</div>');
+  setStableMarkup($('#generatedMaterials'), generated.map(prepThumbnail).join('') || '<div class="material-strip-empty">生成完成的图片会出现在这里</div>');
+  $('#uploadedCount').textContent = pending.length ? `${uploaded.length} · ${pending.length} 张导入中` : uploaded.length;
+  $('#generatedCount').textContent=active.length?`${generated.length} · ${active.reduce((sum,task)=>sum+(task.params?.n??1),0)} 张生成中`:generated.length;
   $('#imageSelectionHint').textContent=imageReferenceIds.length?'已添加 '+imageReferenceIds.length+' / 8 张参考图：'+imageReferenceIds.map(id=>media(id)?.name).join('、'):'未添加参考图：按文字生成';
   renderImageReferences();
   $('#clearImageSelection').disabled=!imageReferenceIds.length;
@@ -428,19 +433,23 @@ function renderConfirmed() {
   $('#confirmedCount').textContent = `${records.length} 张`;
   setStableMarkup($('#confirmedGrid'), records.length ? records.map(item => imageCard(item)).join('') : '<div class="empty-confirmed"><span>▧</span><p>还没有确认素材</p><small>从上方图片卡片加入</small></div>');
 }
-function videoUploadThumbnail(upload) {
+function pendingReferences(destination, remaining) {
+  return [...pendingUploads].filter(item => item.project === projectId && item.destination === destination)
+    .slice(0, Math.max(0, remaining));
+}
+function uploadThumbnail(upload, area = 'reference') {
   const name = esc(upload.file.name || '图片');
   upload.preview ??= URL.createObjectURL(upload.file);
   const status = upload.active ? '<i aria-hidden="true"></i>上传中' : '等待上传';
-  return `<div class="reference-image reference-upload" title="${name}"><img src="${esc(upload.preview)}" alt="" draggable="false"><span>${status}</span><small>${name}</small></div>`;
+  const card = area === 'materials' ? 'material-thumb' : 'reference-image';
+  return `<div class="${card} reference-upload" title="${name}"><img src="${esc(upload.preview)}" alt="" draggable="false"><span>${status}</span><small>${name}</small></div>`;
 }
 function renderVideo() {
   selectedImageIds=selectedImageIds.filter(id=>confirmedIds.includes(id)&&media(id)&&!media(id).deletedAt);
   const selected = selectedImageIds.map(media);
-  const pending = [...pendingVideoUploads].filter(item => item.project === projectId)
-    .slice(0, Math.max(0, videoReferenceLimit() - selected.length));
+  const pending = pendingReferences('video', videoReferenceLimit() - selected.length);
   const thumbnails = selectedImageIds.map((id,index)=>referenceThumbnail(id,index,true)).join('')
-    + pending.map(videoUploadThumbnail).join('');
+    + pending.map(uploadThumbnail).join('');
   setStableMarkup($('#videoPicker'), thumbnails || '<div class="reference-drop-empty"><span>＋</span><b>从文件夹或素材确认区拖入图片</b><small>本地图片会自动加入素材确认区，点击缩略图可预览大图</small></div>');
   videoMentions.refresh();
   $('#videoReferenceCount').textContent = pending.length
@@ -841,8 +850,8 @@ async function uploadImage(file, project) {
   return post('/api/assets', { projectId:project, name:file.name || '粘贴素材', kind:'image', mime:file.type, dataUrl });
 }
 
-function finishVideoUpload(item) {
-  pendingVideoUploads.delete(item);
+function finishUpload(item) {
+  if (!pendingUploads.delete(item)) return;
   if (item.preview) URL.revokeObjectURL(item.preview);
 }
 
@@ -855,11 +864,11 @@ async function uploadFiles(files, destination = 'materials') {
   if (forVideo && selectedImageIds.length >= videoReferenceLimit()) {
     return showToast('当前视频模式最多添加 '+videoReferenceLimit()+' 张参考图，请先取消已有引用');
   }
-  const batch = accepted.map(file => ({file, project}));
+  const batch = accepted.map(file => ({file, project, destination}));
+  for (const item of batch) pendingUploads.add(item);
   let previous, release;
   if (forVideo) {
     // Show queued drops immediately, but keep first and last frames in drop order.
-    for (const item of batch) pendingVideoUploads.add(item);
     previous = videoUploadQueue;
     videoUploadQueue = new Promise(resolve => { release = resolve; });
   }
@@ -874,13 +883,15 @@ async function uploadFiles(files, destination = 'materials') {
           showToast('当前视频模式最多添加 '+videoReferenceLimit()+' 张参考图，已跳过超出的图片');
           break;
         }
-        item.active = true;
-        renderVideo();
       }
+      item.active = true;
+      renderPrep();
+      if (forVideo) renderVideo();
       try {
         const asset = await uploadImage(item.file, project);
         if (asset.kind !== 'image' || project !== projectId) continue;
         if (!media(asset.id)) state.assets.unshift(asset);
+        finishUpload(item);
         if (forVideo) {
           if (selectedImageIds.length >= videoReferenceLimit()) {
             showToast('参考图已满，多出的图片已保留在上传素材中');
@@ -889,14 +900,15 @@ async function uploadFiles(files, destination = 'materials') {
           if (!confirmedIds.includes(asset.id)) confirmedIds.push(asset.id);
           if (!selectedImageIds.includes(asset.id)) selectedImageIds.push(asset.id);
           saveProjectMaterials().catch(error => showToast('确认素材未保存：' + error.message));
-        } else {
+        } else if (destination === 'image') {
           renderPrep();
-          if (destination === 'image') addImageReference(asset.id);
+          addImageReference(asset.id);
         }
       } catch (error) { showToast(`导入 ${item.file.name || '素材'} 失败：${error.message}`); }
       finally {
+        finishUpload(item);
+        renderPrep();
         if (forVideo) {
-          finishVideoUpload(item);
           renderConfirmed();
           renderVideo();
         }
@@ -905,10 +917,8 @@ async function uploadFiles(files, destination = 'materials') {
     if (forVideo) await projectSaveQueue.catch(() => {});
     await refresh();
   } finally {
-    if (forVideo) {
-      for (const item of batch) if (pendingVideoUploads.has(item)) finishVideoUpload(item);
-      release();
-    }
+    for (const item of batch) finishUpload(item);
+    if (forVideo) release();
     uploadCount = Math.max(0, uploadCount - batch.length);
     render();
   }
