@@ -27,6 +27,8 @@ let refreshTimer;
 let refreshVersion = 0;
 let toastTimer;
 let uploadCount = 0;
+let videoUploadQueue = Promise.resolve();
+let videoUploadProject = null;
 let previewImageId = null;
 
 let submittingVideo = false;
@@ -429,9 +431,11 @@ function renderConfirmed() {
 function renderVideo() {
   selectedImageIds=selectedImageIds.filter(id=>confirmedIds.includes(id)&&media(id)&&!media(id).deletedAt);
   const selected = selectedImageIds.map(media);
-  setStableMarkup($('#videoPicker'),selected.length?selectedImageIds.map((id,index)=>referenceThumbnail(id,index,true)).join(''):'<div class="reference-drop-empty"><span>＋</span><b>将素材确认区的图片拖到这里</b><small>也可点击确认素材下方的“用于视频”；点击图片可预览大图</small></div>');
+  setStableMarkup($('#videoPicker'),selected.length?selectedImageIds.map((id,index)=>referenceThumbnail(id,index,true)).join(''):'<div class="reference-drop-empty"><span>＋</span><b>从文件夹或素材确认区拖入图片</b><small>本地图片会自动加入素材确认区，点击缩略图可预览大图</small></div>');
   videoMentions.refresh();
-  $('#videoReferenceCount').textContent=selected.length?'已添加 '+selected.length+' 张参考图':'尚未添加参考图';
+  $('#videoReferenceCount').textContent = videoUploadProject && videoUploadProject === projectId
+    ? '正在导入视频参考图…'
+    : selected.length ? '已添加 '+selected.length+' 张参考图' : '尚未添加参考图';
   $('#clearVideoReferences').disabled=!selected.length;
   $('#videoSelectionHint').textContent = selected.length ? `已选 ${selected.length} 个素材：${selected.map(item => item.name).join('、')}` : '尚未选择视频素材';
   $('#generateVideoButton').disabled = !selected.length || submittingVideo || uploadCount > 0;
@@ -708,11 +712,14 @@ $('#projectForm').addEventListener('submit', async event => {
   try { const values=Object.fromEntries(new FormData(form));await saveProjectMaterials();rememberWorkspaceDraft();const project = await post('/api/projects', values); state.projects.unshift(project); projectId = project.id; prepIds = []; confirmedIds = []; selectedImageIds = []; loadWorkspaceDraft();restoreProjectSelections();setRoute(project.id);form.reset();form.closest('dialog').close();render();window.scrollTo?.({top:0,behavior:'instant'}); }
   catch (error) { showToast(error.message); } finally { button.disabled = false; }
 });
+function videoReferenceLimit() {
+  return ['kyyReactApi','openai'].includes(state.videoApiType || 'openai') && $('#videoFrameMode').value === 'frames' ? 2 : 9;
+}
 function chooseImage(id) {
   if(media(id)?.deletedAt)return showToast('资源已删除，不能作为参考图');
   if(!confirmedIds.includes(id)||!media(id))return showToast('请先将这张图片加入素材确认区');
   if(selectedImageIds.includes(id))return;
-  const max=['kyyReactApi','openai'].includes(state.videoApiType)&&$('#videoFrameMode').value==='frames'?2:9;
+  const max=videoReferenceLimit();
   if(selectedImageIds.length>=max)return showToast('当前视频模式最多添加 '+max+' 张参考图，请先取消已有引用');
   selectedImageIds.push(id);renderConfirmed();renderVideo();
 }
@@ -814,18 +821,63 @@ async function generateVideo() {
   try { const shot = await createShot('video', prompt); const task = await post('/api/tasks', { ...body, shotId:shot.id }); watchedVideoTaskIds.add(task.id); state.shots.unshift(shot); state.tasks.unshift(task); await refresh(); showToast('视频任务已提交，结果会出现在下方'); }
   catch (error) { $('#videoError').textContent = error.message; $('#videoError').hidden = false; } finally { submittingVideo = false; renderVideo(); $('#generateVideoButton').textContent = '▷ 提交视频任务'; }
 }
-async function uploadFiles(files, asReferences = false) {
+async function uploadFiles(files, destination = 'materials') {
   if(!projectId)return showToast('请先打开或新建项目，再上传图片');
-  const accepted = files.filter(file => /^image\//.test(file.type)); if (!accepted.length) return showToast('请选择图片文件');
-  uploadCount += accepted.length; render();
+  const project = projectId;
+  const forVideo = destination === 'video';
+  const accepted = files.filter(file => /^image\//.test(file.type));
+  if (!accepted.length) return showToast('请选择图片文件');
+  if (forVideo && selectedImageIds.length >= videoReferenceLimit()) {
+    return showToast('当前视频模式最多添加 '+videoReferenceLimit()+' 张参考图，请先取消已有引用');
+  }
+  const videoImages = [];
+  if (forVideo) videoUploadProject = project;
+  uploadCount += accepted.length;
+  render();
   try {
-    const project = await ensureProject();
     for (const file of accepted) {
-      try { const dataUrl = await new Promise((resolve,reject) => { const reader = new FileReader(); reader.onload=()=>resolve(reader.result); reader.onerror=()=>reject(new Error('无法读取文件')); reader.readAsDataURL(file); }); const asset = await post('/api/assets', { projectId:project, name:file.name || '粘贴素材', kind:file.type.split('/')[0], mime:file.type, dataUrl }); if (asset.kind === 'image' && project === projectId) { state.assets.unshift(asset); renderPrep(); if(asReferences)addImageReference(asset.id); } }
-      catch (error) { showToast(`导入 ${file.name || '素材'} 失败：${error.message}`); }
+      if (forVideo) {
+        if (project !== projectId) break;
+        if (selectedImageIds.length + videoImages.length >= videoReferenceLimit()) {
+          showToast('当前视频模式最多添加 '+videoReferenceLimit()+' 张参考图，已跳过超出的图片');
+          break;
+        }
+      }
+      try {
+        const dataUrl = await new Promise((resolve,reject) => {
+          const reader = new FileReader();
+          reader.onload=()=>resolve(reader.result);
+          reader.onerror=()=>reject(new Error('无法读取文件'));
+          reader.readAsDataURL(file);
+        });
+        const asset = await post('/api/assets', { projectId:project, name:file.name || '粘贴素材', kind:'image', mime:file.type, dataUrl });
+        if (asset.kind !== 'image' || project !== projectId) continue;
+        if (forVideo) videoImages.push(asset);
+        else {
+          state.assets.unshift(asset);
+          renderPrep();
+          if (destination === 'image') addImageReference(asset.id);
+        }
+      } catch (error) { showToast(`导入 ${file.name || '素材'} 失败：${error.message}`); }
+    }
+    if (project === projectId && videoImages.length) {
+      // Polling can bring uploaded assets into state while the rest of the batch is still uploading.
+      const available = Math.max(0,videoReferenceLimit() - selectedImageIds.length);
+      const added = videoImages.slice(0,available);
+      if (added.length < videoImages.length) showToast('参考图已满，多出的图片已保留在上传素材中');
+      for (const asset of added) {
+        if (!media(asset.id)) state.assets.unshift(asset);
+        confirmedIds.push(asset.id);
+        selectedImageIds.push(asset.id);
+      }
+      if (added.length) await saveProjectMaterials();
     }
     await refresh();
-  } finally { uploadCount = Math.max(0, uploadCount - accepted.length); render(); }
+  } finally {
+    if (forVideo) videoUploadProject = null;
+    uploadCount = Math.max(0, uploadCount - accepted.length);
+    render();
+  }
 }
 $('#uploadButton').addEventListener('click', () => $('#assetInput').click());
 $('#assetInput').addEventListener('change', event => { const files = [...event.target.files]; event.target.value = ''; uploadFiles(files).catch(error => showToast(error.message)); });
@@ -865,7 +917,16 @@ window.addEventListener('drop',event=>{
     draggingMaterial=false;return;
   }
   const files=[...(event.dataTransfer?.files||[])];if(!files.length)return;
-  event.preventDefault();if(onVideo)return showToast('请先上传并确认素材，再拖入视频参考图区');uploadFiles(files,onReference).catch(error=>showToast(error.message));
+  event.preventDefault();
+  if (onVideo) {
+    // Keep separate drops in order even when the first frame uploads slowly.
+    const project = projectId;
+    videoUploadQueue = videoUploadQueue.then(() => {
+      if (project === projectId) return uploadFiles(files,'video');
+    }).catch(error=>showToast(error.message));
+    return videoUploadQueue;
+  }
+  return uploadFiles(files,onReference?'image':'materials').catch(error=>showToast(error.message));
 });
 function agentAssets() {
   const shots = new Set(state.shots.filter(shot => shot.projectId === projectId).map(shot => shot.id));

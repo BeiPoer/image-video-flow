@@ -16,6 +16,10 @@ test('two material rows support zero/multiple references, preserve drafts during
   let seq=0;
   const context=vm.createContext({generationConfig,projectVideos,setStableMarkup,renderVideoCards,imageRatios,document:{body:node('body'),querySelector:selector=>node(selector.slice(1)),querySelectorAll:()=>[]},window:{location:{hash:'#/project/p1'},addEventListener(type,fn){events[type]=fn;}},structuredClone,console,setTimeout(){},clearTimeout(){},bindSettings(){},fetch:async(path,options)=>{
     const body=options?.body?JSON.parse(options.body):null;calls.push({path,body,method:options?.method});let result=data;
+    if(path==='/api/assets'){
+      result={...body,id:'local-'+body.name,mediaNumber:data.assets.length+1};
+      data.assets.unshift(result);
+    }
     if(path==='/api/shots'){result={id:'shot-'+(++seq),...body};data.shots.unshift(result);}
     if(path==='/api/tasks'){result={id:'task-'+seq,...body,status:'completed'};data.tasks.unshift(result);}
     if(path.startsWith('/api/projects/')){data.projects.find(p=>p.id===path.split('/').pop()).canvas=structuredClone(body.canvas);result={ok:true};}
@@ -87,6 +91,41 @@ test('two material rows support zero/multiple references, preserve drafts during
   assert.equal(videoBody.videoMedia.firstImageId,'r1');assert.equal(videoBody.videoMedia.lastImageId,'a1');
   node('clearVideoReferences').handlers.click();assert.equal(vm.runInContext('selectedImageIds.length',context),0);
   assert.equal(vm.runInContext('confirmedIds.length',context),2);
+  context.FileReader=class {
+    readAsDataURL(file){
+      if(file.name==='broken.png')return this.onerror();
+      this.result='data:image/png;base64,aQ==';
+      this.onload();
+    }
+  };
+  const dropFiles=(zone,...names)=>events.drop({
+    target:{closest:selector=>selector==='#'+zone?{}:null},
+    dataTransfer:{types:['Files'],files:names.map(name=>({name,type:name.endsWith('.png')?'image/png':'text/plain'}))},
+    preventDefault(){}
+  });
+  data.videoApiType='kyyReactApi';
+  await vm.runInContext('refresh()',context);
+  await Promise.all([
+    dropFiles('videoReferenceZone','ignore.txt','broken.png','first.png'),
+    dropFiles('videoReferenceZone','last.png','excess.png')
+  ]);
+  await dropFiles('videoReferenceZone','full.png');
+  assert.deepEqual(calls.filter(c=>c.path==='/api/assets').map(c=>c.body.name),['first.png','last.png']);
+  assert.deepEqual(data.projects[0].canvas.assetIds,['a1','r1','local-first.png','local-last.png']);
+  assert.match(node('videoPicker').innerHTML,/图11 · 首帧.*图12 · 尾帧/);
+  assert.equal(vm.runInContext('JSON.stringify(imageReferenceIds)',context),imageRefs);
+  await vm.runInContext('generateVideo()',context);
+  const localVideo=calls.filter(c=>c.path==='/api/tasks').at(-1).body;
+  assert.deepEqual(localVideo.videoMedia,{firstImageId:'local-first.png',lastImageId:'local-last.png'});
+  assert.equal(localVideo.fixedMentions,true);
+  node('clearVideoReferences').handlers.click();
+  node('videoFrameMode').value='reference';
+  await dropFiles('videoReferenceZone','one.png','two.png');
+  await dropFiles('imageReferenceZone','edit.png');
+  await vm.runInContext('generateVideo()',context);
+  assert.deepEqual(calls.filter(c=>c.path==='/api/tasks').at(-1).body.videoMedia.referenceImageIds,['local-one.png','local-two.png']);
+  assert.match(node('imageReferenceTray').innerHTML,/local-edit.png/);
+  assert.doesNotMatch(node('confirmedGrid').innerHTML,/local-edit.png/);
   vm.runInContext('var imported=[];uploadFiles=async files=>imported.push(files.map(file=>file.name));',context);
   let prevented=false;events.paste({clipboardData:{files:[]},preventDefault(){prevented=true;}});assert.equal(prevented,false);
   events.paste({clipboardData:{files:[{name:'paste.png',type:'image/png'}]},preventDefault(){prevented=true;}});assert.equal(prevented,true);assert.equal(vm.runInContext('imported[0][0]',context),'paste.png');
